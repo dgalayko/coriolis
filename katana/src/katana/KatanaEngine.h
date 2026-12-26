@@ -184,6 +184,7 @@ namespace Katana {
               void                     setupChannelMode           ();
               void                     setupPowerRails            ();
               void                     protectRoutingPads         ( Flags flags=Flags::NoFlags );
+              void                     protectAnalogRoutingPads   ();
               void                     preProcess                 ();
               void                     setInterrupt               ( bool );
               void                     createChannels             ();

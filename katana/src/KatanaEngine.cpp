@@ -419,6 +419,10 @@ namespace Katana {
     setupRoutingPlanes();
     _runKatanaInit();
 
+    // Bora performs global routing itself, so runGlobalRouter() never
+    // books the pre-existing terminal metal of the analog devices.
+    protectAnalogRoutingPads();
+
     cdebug_tabw(155,-1);
   }
 

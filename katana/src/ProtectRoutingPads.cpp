@@ -14,8 +14,10 @@
 // +-----------------------------------------------------------------+
 
 
+#include <algorithm>
 #include <map>
 #include <list>
+#include <set>
 #include "hurricane/Error.h"
 #include "hurricane/Warning.h"
 #include "hurricane/DebugSession.h"
@@ -25,6 +27,8 @@
 #include "hurricane/BasicLayer.h"
 #include "hurricane/RegularLayer.h"
 #include "hurricane/Pin.h"
+#include "hurricane/Pad.h"
+#include "hurricane/Contact.h"
 #include "hurricane/Horizontal.h"
 #include "hurricane/Vertical.h"
 #include "hurricane/Rectilinear.h"
@@ -554,6 +558,132 @@ namespace Katana {
   using Hurricane::BasicLayer;
   using Hurricane::Cell;
   using Anabatic::NetData;
+
+
+  // Reserve the fixed metal of a connected device, not only the
+  // (possibly punctual) access chosen for its RoutingPad.
+  void  KatanaEngine::protectAnalogRoutingPads ()
+  {
+    cmess1 << "  o  Protecting analog device terminal metal." << endl;
+
+    // analogInit() can be called with a session already open by Bora.
+    bool sessionReUse = Session::isOpen();
+    if (not sessionReUse) openSession();
+
+    const Box& ab = getCell()->getAbutmentBox();
+    size_t protectedSpans = 0;
+
+    for ( Net* net : getCell()->getNets() ) {
+      // Include supplies: a device source or bulk terminal is fixed
+      // physical metal just like any other terminal.
+      set< pair<Path,Net*> > processed;
+      map<Track*,vector<Box> > boxesByTrack;
+      for ( RoutingPad* rp : net->getRoutingPads() ) {
+        Component* used = rp->_getEntityAs<Component>();
+        if (not used) continue;
+
+        Path path = rp->getOccurrence().getPath();
+        Net* masterNet = used->getNet();
+        if (Plug* plug = dynamic_cast<Plug*>(used)) {
+          path = Path(path,plug->getInstance());
+          masterNet = plug->getMasterNet();
+        }
+
+        // Do not book the parent's temporary global-routing geometry.
+        if (path.isEmpty() or not masterNet) continue;
+        if (not processed.insert(make_pair(path,masterNet)).second) continue;
+
+        Transformation transformation = path.getTransformation();
+        for ( Component* component : masterNet->getComponents() ) {
+          Rectilinear* rectilinear = dynamic_cast<Rectilinear*>(component);
+          if (   not rectilinear
+             and not dynamic_cast<Hurricane::Segment*>(component)
+             and not dynamic_cast<Hurricane::Contact*>(component)
+             and not dynamic_cast<Hurricane::Pad*>(component)) continue;
+
+          // Use each routing metal's actual mask geometry. Contacts
+          // may contain metal on more than one routing layer.
+          for ( RoutingPlane* plane : getRoutingPlanes() ) {
+            const Layer* layer = plane->getLayer();
+            const BasicLayer* basic = dynamic_cast<const BasicLayer*>(layer);
+            if (const RegularLayer* regular = dynamic_cast<const RegularLayer*>(layer))
+              basic = regular->getBasicLayer();
+            if (not basic or not component->getLayer()->contains(basic)) continue;
+
+            vector<Box> boxes;
+            if (rectilinear)
+              rectilinear->getAsRectangles( boxes, (plane->isVertical())
+                                                   ? Rectilinear::HSliced
+                                                   : Rectilinear::VSliced );
+            else
+              boxes.push_back( component->getBoundingBox(basic) );
+
+            const RoutingLayerGauge* gauge = plane->getLayerGauge();
+            DbU::Unit wireWidth = std::max( gauge->getWireWidth(), gauge->getPWireWidth() );
+            DbU::Unit spacing   = layer->getMinimalSpacing();
+            // The transverse projection accounts for the width of
+            // the candidate wire and the full edge-to-edge spacing.
+            DbU::Unit delta = wireWidth - wireWidth/2 + spacing;
+
+            for ( Box bb : boxes ) {
+              if (bb.isEmpty()) continue;
+              transformation.applyOn( bb );
+              bb = bb.getIntersection( ab );
+              if (bb.isEmpty()) continue;
+
+              DbU::Unit axisMin = (plane->isHorizontal()) ? bb.getYMin() : bb.getXMin();
+              DbU::Unit axisMax = (plane->isHorizontal()) ? bb.getYMax() : bb.getXMax();
+              // A wire exactly at the legal spacing is not obstructed
+              // (one DbU is the discrete-coordinate strict inequality).
+              axisMin -= delta-1;
+              axisMax += delta-1;
+              Track* track = plane->getTrackByPosition( axisMin, Constant::Superior );
+              for ( ; track and track->getAxis() <= axisMax ; track=track->getNextTrack() ) {
+                if (track->getAxis() < axisMin) continue;
+                boxesByTrack[track].push_back( bb );
+              }
+            }
+          }
+        }
+      }
+      // Merge overlapping longitudinal projections of the same net:
+      // most contact metal is already covered by its terminal wire.
+      // No new geometry is created in Hurricane.
+      for ( auto& item : boxesByTrack ) {
+        Track* track = item.first;
+        vector<Box>& boxes = item.second;
+        bool horizontal = track->isHorizontal();
+        auto umin = [horizontal] (const Box& bb) {
+          return horizontal ? bb.getXMin() : bb.getYMin();
+        };
+        auto umax = [horizontal] (const Box& bb) {
+          return horizontal ? bb.getXMax() : bb.getYMax();
+        };
+        std::sort( boxes.begin(), boxes.end(), [&umin] (const Box& lhs, const Box& rhs) {
+          return umin(lhs) < umin(rhs);
+        } );
+
+        Box merged = boxes.front(); // A map entry always has at least one box.
+        for ( size_t i=1 ; i<boxes.size() ; ++i ) {
+          if (umin(boxes[i]) <= umax(merged)) {
+            merged.merge( boxes[i] );
+          } else {
+            // FixedSpan adds half the minimum spacing on both ends.
+            // Keep the owner net so its own access can overlap it.
+            TrackFixedSpan::create( net, merged, track );
+            ++protectedSpans;
+            merged = boxes[i];
+          }
+        }
+        TrackFixedSpan::create( net, merged, track );
+        ++protectedSpans;
+      }
+    }
+
+    Session::revalidate();
+    cmess1 << "     - " << protectedSpans << " analog terminal spans protected." << endl;
+    if (not sessionReUse) Session::close();
+  }
 
 
   void  KatanaEngine::protectRoutingPads ( Flags flags )
