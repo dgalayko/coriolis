@@ -181,8 +181,6 @@ namespace Bora {
 
     SlicingNode* slicingtree = AnalogCellExtension::get<SlicingNode>( getCell() );
     if (slicingtree) {
-      cmess2 << Dots::asInt( "  o  Selecting analog placement (index)", index ) << endl;
-
       BoxSet* bs = slicingtree->getPairHW( index );
       if (bs) updatePlacement( bs );
     } else
@@ -203,6 +201,29 @@ namespace Bora {
       NodeSets nodeSets = slicingtree->getNodeSets();
       if (not nodeSets.empty()) {
         Cell* cell = SlicingNode::getCell();
+
+        // The Order column in SlicingDataModel is the index in the root NodeSets,
+        // not the visual row in the sorted view or a device's parameter index.
+        if (boxSet and cmess1.enabled()) {
+          size_t order = 0;
+          while ((order < nodeSets.size()) and (nodeSets[order] != boxSet)) ++order;
+
+          double height = DbU::toPhysical( boxSet->getHeight(), DbU::Micro );
+          double width  = DbU::toPhysical( boxSet->getWidth (), DbU::Micro );
+
+          ostringstream header;
+          header << "\n" << string(78, '-') << "\n"
+                 << "  Slicing tree selection: " << cell->getName() << " | Order: ";
+          if (order < nodeSets.size()) header << order;
+          else                         header << "N/A";
+          header << "\n  Height: " << height << " um | Width: " << width << " um"
+                 << " | Occupation Area: " << boxSet->getOccupationArea() << "%"
+                 << "\n  Counter: " << boxSet->getCpt()
+                 << " | Ratio (W/H): " << boxSet->getRatio()
+                 << " | Area: " << width * height << " um^2";
+          cmess1 << header.str() << endl;
+        }
+
         Katana::KatanaEngine* katana = Katana::KatanaEngine::get( cell );
         if (katana) katana->destroy();
 
