@@ -154,10 +154,26 @@ namespace Bora {
               }
               stepRange->setIndex( getBoxSet()->getIndex() );
               int nfingers = stepRange->getValue();
+              DbU::Unit nominalWidth = tf->getW();
+              DbU::Unit drawnWidth = 0;
 
-              tf->setNfing( nfingers ); 
+              tf->setNfing( nfingers );
               layoutGenerator->setDevice ( device );
-              layoutGenerator->drawLayout(); 
+              if (layoutGenerator->drawLayout( &drawnWidth ) and (nominalWidth > 0)) {
+                // Only report the discrepancy; never alter the nominal width.
+                if (drawnWidth == 0) {
+                  cerr << Warning( "DSlicingNode::_place(): Cannot check drawn width of instance \"%s\" (%d fingers): missing or invalid W/M layout parameters."
+                                 , getString(_instance->getName()).c_str(), nfingers ) << endl;
+                } else if (drawnWidth != nominalWidth) {
+                  DbU::Unit delta = drawnWidth - nominalWidth;
+                  cerr << Warning( "DSlicingNode::_place(): Width quantization for instance \"%s\" (%d fingers).\n"
+                                   "          W nominal = %.6f um, W drawn = %.6f um (delta = %+.6f um, %+.4f%%).\n"
+                                   "          Adjust electrical reference dimensions if accepting this configuration."
+                                 , getString(_instance->getName()).c_str(), nfingers
+                                 , DbU::toMicrons(nominalWidth), DbU::toMicrons(drawnWidth)
+                                 , DbU::toMicrons(delta), 100.0 * double(delta) / double(nominalWidth) ) << endl;
+                }
+              }
             } else {
               MultiCapacitor*       mcapacitor  = dynamic_cast<MultiCapacitor      *>( device );
               MatrixParameterRange* matrixRange = dynamic_cast<MatrixParameterRange*>( getNodeSets()->getRange() );

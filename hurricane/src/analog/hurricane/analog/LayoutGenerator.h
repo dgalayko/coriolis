@@ -85,6 +85,8 @@ namespace Analog {
              bool            callCheckCoherency         ( PyObject* pArgs,  unsigned int flags );
              bool            callLayout                 ( PyObject* pArgs );
              bool            drawLayout                 ();
+             // Return the generated total MOS width in DbU (zero if unavailable).
+             bool            drawLayout                 ( Hurricane::DbU::Unit* drawnWidth );
              bool            toPyArguments              ( PyObject*& pArgsLayout, unsigned int flags );
     private:
       static int      _verboseLevel;

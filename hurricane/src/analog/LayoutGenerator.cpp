@@ -17,6 +17,7 @@
 #include <Python.h>
 #include <unistd.h>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <iostream>
 #include <fstream>
@@ -103,7 +104,12 @@ namespace Analog {
   
   
   bool  LayoutGenerator::drawLayout ()
+  { return drawLayout( nullptr ); }
+
+
+  bool  LayoutGenerator::drawLayout ( DbU::Unit* drawnWidth )
   {
+    if (drawnWidth) *drawnWidth = 0;
     if (_device == NULL) return false;
   
     cdebug_log(500,0) << "LayoutGenerator::drawLayout() " << _device->getDeviceName() << endl;
@@ -130,8 +136,31 @@ namespace Analog {
     if (not callCheckCoherency(pyArgs,ShowError)) return false;
     if (not callLayout        (pyArgs)          ) return false;
   
+    // ParamsMatrix global transistor parameters: W is the drawn finger
+    // width in metres, M is the number of fingers per transistor.
+    // Read the Python result before Script::finalize() releases it.
+    if (drawnWidth) {
+      PyObject* global = getDic( getRow(0), 0 );
+      if (global and PyDict_Check(global)) {
+        PyObject* pyW = PyDict_GetItemString( global, "W" );
+        PyObject* pyM = PyDict_GetItemString( global, "M" );
+        if ( pyW and (PyFloat_Check(pyW) or PyLong_Check(pyW))
+         and pyM and (PyFloat_Check(pyM) or PyLong_Check(pyM)) ) {
+          double w = PyFloat_AsDouble( pyW );
+          double m = PyFloat_AsDouble( pyM );
+          double total = w * m;
+          if (PyErr_Occurred()) PyErr_Clear();
+          else if ( (w > 0.0) and (m > 0.0) and (std::floor(m) == m)
+                and std::isfinite(total)
+                and (total < DbU::toPhysical(DbU::Max,DbU::Unity)) ) {
+            *drawnWidth = DbU::fromPhysical( total, DbU::Unity );
+          }
+        }
+      }
+    }
+
     _device->setAbutmentBox( getDeviceBox() );
-  
+
     finalize( ShowTimeTag|StatusOk );
   
     return true;
