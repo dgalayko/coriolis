@@ -575,15 +575,33 @@ namespace Hurricane {
   }
   
   
+  bool Technology::hasPhysicalRule ( string ruleNameStr
+                                   , string layer1Str
+                                   , string layer2Str ) const
+  { return _findPhysicalRule( ruleNameStr, layer1Str, layer2Str ) != nullptr; }
+
+
   PhysicalRule* Technology::getPhysicalRule ( string ruleNameStr
                                             , string layer1Str
                                             , string layer2Str ) const
+  {
+    PhysicalRule* rule = _findPhysicalRule( ruleNameStr, layer1Str, layer2Str );
+    if (rule) return rule;
+    throw Error( "Technology::getPhysicalRule(): No rule named \"%s\" for pair (%s,%s)."
+               , ruleNameStr.c_str(), layer1Str.c_str(), layer2Str.c_str() );
+  }
+
+
+  PhysicalRule* Technology::_findPhysicalRule ( string ruleNameStr
+                                             , string layer1Str
+                                             , string layer2Str ) const
   {
     Name         layer1Name ( layer1Str );
     Name         layer2Name ( layer2Str );
     const Layer* layer1     = getLayer( layer1Name );
     const Layer* layer2     = getLayer( layer2Name );
-  
+    if (not layer1 or not layer2) return nullptr;
+
     LayerPair searchLayerPair(layer1, layer2);
     TwoLayersRules::const_iterator ilp = _twoLayersRules.find( searchLayerPair );
     if (ilp != _twoLayersRules.end()) {
@@ -606,8 +624,7 @@ namespace Hurricane {
       if (irule != rules.end() and (*irule)->isSymmetric() ) return *irule;
     }
   
-    throw Error( "Technology::getPhysicalRule(): No rule named \"%s\" for pair (%s,%s)."
-               , ruleNameStr.c_str(), layer1Str.c_str(), layer2Str.c_str() ); 
+    return nullptr;
   }
   
   

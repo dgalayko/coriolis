@@ -255,6 +255,22 @@ extern "C" {
   }
 
 
+  static PyObject* PyTechnology_hasPhysicalRule ( PyTechnology *self, PyObject* args )
+  {
+    METHOD_HEAD("Technology.hasPhysicalRule()")
+    bool rvalue = false;
+    HTRY
+      char* name = NULL;
+      char* layer1 = NULL;
+      char* layer2 = NULL;
+      if (not PyArg_ParseTuple(args,"sss:Technology.hasPhysicalRule", &name, &layer1, &layer2)) return NULL;
+      rvalue = techno->hasPhysicalRule( name, layer1, layer2 );
+    HCATCH
+    if (rvalue) Py_RETURN_TRUE;
+    Py_RETURN_FALSE;
+  }
+
+
   static PyObject* PyTechnology_getUnitRule ( PyTechnology *self, PyObject* args )
   {
     cdebug.log(49) << "PyTechnology_getUnitRule()" << endl;
@@ -499,6 +515,8 @@ extern "C" {
                              , "Mark a Layer as the symbolic one (by name or by Layer)." }
     , { "hasUnitRule"        , (PyCFunction)PyTechnology_hasUnitRule          , METH_VARARGS
                              , "Check whether a named Unit Rule exists without raising an error." }
+    , { "hasPhysicalRule"    , (PyCFunction)PyTechnology_hasPhysicalRule      , METH_VARARGS
+                             , "Check whether a two-layer physical rule exists without raising an error." }
     , { "getUnitRule"        , (PyCFunction)PyTechnology_getUnitRule          , METH_VARARGS
                              , "Returns the Unit Rule named name." }
     , { "getPhysicalRule"    , (PyCFunction)PyTechnology_getPhysicalRule      , METH_VARARGS

@@ -173,6 +173,45 @@ class Rules ( object ):
         """
         return self.dtr.getLayer( stdName )
 
+    def getEnclosure ( self, outerName, innerName ):
+        """Return both directional values of a minEnclosure rule in DbU.
+
+        Keep the legacy scalar accessors unchanged: callers that need
+        endcaps or directional enclosures must explicitly select a value.
+        """
+        return self.getLayerRuleValues( 'minEnclosure', outerName, innerName )
+
+
+    def getLayerRuleValues ( self, ruleName, firstName, secondName, optional=False ):
+        """Read both directions of a two-layer length rule using aliases.
+
+        Only an explicitly optional missing rule returns None; a missing
+        layer alias or an invalid rule must still raise an error.
+        """
+        first  = self.getRealLayer( firstName )
+        second = self.getRealLayer( secondName )
+        if first is None or second is None:
+            raise ValueError("Missing layer alias for {} ({}, {})".format(ruleName, firstName, secondName))
+        firstName, secondName = first.getName(), second.getName()
+        if optional and not self.dtr.hasPhysicalRule(ruleName, firstName, secondName):
+            return None
+        rule = self.dtr.getPhysicalRule( ruleName, firstName, secondName )
+        if not rule.isDbU():
+            raise ValueError("Expected a dimensional rule: {}".format(ruleName))
+        return (rule.getValue(0, True), rule.getValue(0, False))
+
+
+    def getGateEnclosure ( self, implantName ):
+        """Minimum implant enclosure of the channel (active intersect poly).
+
+        This optional rule is indexed by the implant and poly layer aliases.
+        A PDK with no separate channel enclosure keeps its active enclosure.
+        It is the PDK's responsibility to declare any additional rule.
+        """
+        values = self.getLayerRuleValues( 'minGateEnclosure', implantName, 'poly', optional=True )
+        return (0, 0) if values is None else values
+
+
     def getImplantLayer ( self, stdName ):
         """Return the implant mask to draw, or None for an implicit implant.
 

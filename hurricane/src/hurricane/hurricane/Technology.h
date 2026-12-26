@@ -122,6 +122,9 @@ namespace Hurricane {
               ModelDescriptor*       getModelDescriptor      (const Name& );
       inline  ModelDescriptors&      getModelDescriptors     ();
               bool                   hasUnitRule             ( std::string ruleName ) const;
+              bool                   hasPhysicalRule         ( std::string ruleName
+                                                             , std::string layer1Name
+                                                             , std::string layer2Name ) const;
               PhysicalRule*          getUnitRule             ( std::string ruleName ) const;
               PhysicalRule*          getPhysicalRule         ( std::string ruleName ) const;
               PhysicalRule*          getPhysicalRule         ( std::string ruleName
@@ -177,6 +180,9 @@ namespace Hurricane {
       virtual Record*              _getRecord                () const;
       
     private:
+      PhysicalRule*      _findPhysicalRule ( std::string ruleName
+                                           , std::string layer1Name
+                                           , std::string layer2Name ) const;
     // Internal: Attributes.
       DataBase*          _dataBase;
       Name               _name;

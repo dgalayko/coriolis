@@ -2,6 +2,7 @@
 
 import copy
 import datetime
+import math
 from   ..Hurricane  import DataBase, UpdateSession, DbU, Box, Net, \
                            Horizontal, Vertical, Contact, Pad,     \
                            NetExternalComponents
@@ -116,6 +117,8 @@ class Bulk ( object ):
     self.flags         = flags
     self.ucontacts     = []
     self.ucontactsBulk = []
+    self.metal1Strap   = None
+    self.metal1Landings = []
     return
 
 
@@ -203,7 +206,52 @@ class Bulk ( object ):
     return
 
 
+  def connectMetal1Corners ( self ):
+    # The horizontal and vertical straps of this bulk all belong to
+    # stack.bulkNet.  A landing close to a corner can leave a narrow
+    # notch between its edge and the perpendicular strap.
+    if not (self.flags & (Stack.NorthBulk | Stack.SouthBulk)): return
+    if self.metal1Strap is None: return
+
+    metal1 = rules.getRealLayer( 'metal1' )
+    spacing = self.stack.minSpacing_metal1
+    grid = DbU.fromGrid( 1 )
+    strapBox = self.metal1Strap.getBoundingBox()
+
+    for side in self.stack.bulks[2:4]:
+      if side is None or side.metal1Strap is None: continue
+      sideBox = side.metal1Strap.getBoundingBox()
+      for landing in self.metal1Landings:
+        landingBox = landing.getBoundingBox()
+        # Bridge only the common Y interval, not material outside the
+        # two original shapes.  Retain all original contacts and pads.
+        yMin = max( landingBox.getYMin(), sideBox.getYMin() )
+        yMax = min( landingBox.getYMax(), sideBox.getYMax() )
+        if yMin >= yMax: continue
+
+        if landingBox.getXMax() < sideBox.getXMin():
+          left, right = landingBox, sideBox
+        elif sideBox.getXMax() < landingBox.getXMin():
+          left, right = sideBox, landingBox
+        else:
+          continue  # Already touching or overlapping in X.
+
+        gap = right.getXMin() - left.getXMax()
+        if gap >= spacing: continue
+
+        # Use a physical grid step of overlap into each original shape
+        # (bounded by its width), so that the bridge merges with both.
+        xMin = max( left.getXMin(), left.getXMax() - grid )
+        xMax = min( right.getXMax(), right.getXMin() + grid )
+        bridge = Box( xMin, yMin, xMax, yMax )
+        if not strapBox.contains(bridge):
+          Pad.create( self.stack.bulkNet, metal1, bridge )
+
+
   def doLayout ( self ):
+    self.metal1Strap = None
+    self.metal1Landings = []
+
     active    = rules.getRealLayer( 'active' )
     metal1    = rules.getRealLayer( 'metal1' )
     metal2    = rules.getRealLayer( 'metal2' )
@@ -225,7 +273,8 @@ class Bulk ( object ):
 
       width = self.stack.minWidth_metal1
       width = max( width, self.stack.minEnclosure_metal1_cut0*2 + self.stack.minWidth_cut0 )
-      Horizontal.create( bulkNet
+      bulkMetal1Width = width
+      self.metal1Strap = Horizontal.create( bulkNet
                        , metal1
                        , self.axis
                        , width
@@ -248,8 +297,12 @@ class Bulk ( object ):
                          , self.usource-width//2
                          , self.utarget+width//2 )
 
+      # Keep the horizontal bulk strap narrow.  Use local endcaps at the
+      # cuts rather than widening the complete strap.
+      cut0Positions = set()
       for xcontact, enabled in self.ucontactsBulk:
         if enabled:
+          cut0Positions.add( xcontact )
           Contact.create( bulkNet
                         , cut0
                         , xcontact
@@ -282,8 +335,16 @@ class Bulk ( object ):
 
           cutBb = Box( xcontact, self.axis, xcontact, self.axis  ) 
 
-          metal1EnclBb = Box( cutBb ).inflate( self.stack.minEnclosure_metal1_cut1 + self.stack.minWidth_cut1//2 )
-          Pad.create( bulkNet, metal1, metal1EnclBb )
+          # A coincident Cont and Via1 share one Metal1 landing, sized
+          # for both rules.  Preserve the lateral enclosure of the cuts.
+          hasCut0 = xcontact in cut0Positions
+          cut0Positions.discard( xcontact )
+          halfWidth = self.stack.minEnclosure_metal1_cut1 + self.stack.minWidth_cut1//2
+          if hasCut0:
+            halfWidth = max( halfWidth, self.stack.minEnclosure_metal1_cut0 + self.stack.minWidth_cut0//2 )
+          halfHeight = self.stack._metal1EndcapHeight( 2*halfWidth, hasCut0, True )//2
+          metal1EnclBb = Box( cutBb ).inflate( halfWidth, halfHeight )
+          self.metal1Landings.append( Pad.create(bulkNet, metal1, metal1EnclBb) )
           
           metal2EnclBb = Box( cutBb ).inflate( self.stack.minEnclosure_metal2_cut1 + self.stack.minWidth_cut1//2 )
           if self.stack.isVH:
@@ -295,17 +356,29 @@ class Bulk ( object ):
             metal3EnclBb = Box( cutBb ).inflate( self.stack.minEnclosure_metal3_cut2 + self.stack.minWidth_cut2//2 )
             Pad.create( bulkNet, metal3, metal3EnclBb )
     
+      # In VH mode, some bulk Cont cuts have no coincident Via1.
+      # Add a local landing only when the strap alone is too narrow
+      # in the endcap direction.
+      if self.stack.metal1Cut0Endcap > bulkMetal1Width//2:
+        halfWidth = self.stack.minEnclosure_metal1_cut0 + self.stack.minWidth_cut0//2
+        halfHeight = self.stack._metal1EndcapHeight( 2*halfWidth, True, False )//2
+        for xcontact in sorted(cut0Positions):
+          metal1EnclBb = Box( xcontact, self.axis ).inflate( halfWidth, halfHeight )
+          self.metal1Landings.append( Pad.create(bulkNet, metal1, metal1EnclBb) )
+
     if self.flags & (Stack.EastBulk | Stack.WestBulk):
       metal1Width = self.stack.minWidth_metal1
       metal1Width = max( metal1Width, self.stack.minWidth_cut0 + 2*self.stack.minEnclosure_metal1_cut0 )
       metal1Width = max( metal1Width, self.stack.minWidth_cut1 + 2*self.stack.minEnclosure_metal1_cut1 )
       
-      Vertical.create( bulkNet
+      # Endcaps at the longitudinal ends of the vertical bulk strap.
+      halfEnd = self.stack._metal1EndcapHeight( self.stack.wire1Width, True, False )//2
+      self.metal1Strap = Vertical.create( bulkNet
                      , metal1
                      , self.axis
                      , metal1Width
-                     , self.usource-self.stack.wire1Width//2
-                     , self.utarget+self.stack.wire1Width//2 )
+                     , self.usource-halfEnd
+                     , self.utarget+halfEnd )
       width = self.stack.minWidth_cut0 + 2*self.stack.minEnclosure_active_cut0
       Vertical.create( bulkNet
                      , active
@@ -890,6 +963,124 @@ class Stack ( object ):
   #  - \c self.activeOffsetY
   #  - \c self.boundingBox
 
+  def _metal1EndcapHeight ( self, width, hasCut0=True, hasCut1=True ):
+    # Enlarge only the Y dimension.  Grow both edges by whole physical
+    # grid steps, preserving the original center and edge grid phase.
+    halfWidth = width//2
+    required = halfWidth
+    if hasCut0: required = max( required, self.metal1Cut0Endcap )
+    if hasCut1: required = max( required, self.metal1Cut1Endcap )
+    return width + 2*adjustOnGrid( required - halfWidth, 'upper' )
+
+
+  def _metal2MinimumLength ( self, width ):
+    # BasicLayer.getMinimalArea() is expressed in square micrometers,
+    # as used by the router. Convert area to a length at the actual width.
+    metal2 = rules.getRealLayer( 'metal2' )
+    dbuPerMicron = DbU.fromPhysical( 1.0, DbU.UnitPowerMicro )
+    minArea = metal2.getMinimalArea()
+    minLength = math.ceil( minArea * dbuPerMicron * dbuPerMicron / width )
+    return adjustOnGrid( max(self.minWidth_metal2, minLength), 'upper' )
+
+
+  def _completeMetal2Tracks ( self, tracks ):
+    # The Metal2 tracks connect all their same-net via landings.  Their
+    # longitudinal ends must enclose the *actual* cuts, including bulk
+    # contacts created after the nominal tracks have been drawn.
+    metal2 = rules.getRealLayer( 'metal2' )
+    cutNames = ['cut1']
+    if self.isVH: cutNames.append( 'cut2' )
+    cutEnclosures = []
+    for cutName in cutNames:
+      side, other = rules.getEnclosure( 'metal2', cutName )
+      # Oroshi uses the larger enclosure as the endcap along the wire,
+      # while retaining the lateral enclosure used for track sizing.
+      cutEnclosures.append( (rules.getRealLayer(cutName), side, max(side, other)) )
+
+    for track in tracks:
+      trackBox = track.getBoundingBox()
+      xMin = trackBox.getXMin()
+      xMax = trackBox.getXMax()
+      net = track.getNet()
+      components = list( net.getComponents() )
+
+      for component in components:
+        for cutLayer, side, endcap in cutEnclosures:
+          if component.getLayer() != cutLayer: continue
+          cutBox = component.getBoundingBox()
+          # Tracks on the same net may be at different Y positions.
+          # Associate this cut only with the row that contains its center.
+          if not trackBox.getYMin() <= cutBox.getYCenter() <= trackBox.getYMax():
+            continue
+
+          landing = Box( adjustOnGrid(cutBox.getXMin() - endcap, 'lower')
+                       , adjustOnGrid(cutBox.getYMin() - side, 'lower')
+                       , adjustOnGrid(cutBox.getXMax() + endcap, 'upper')
+                       , adjustOnGrid(cutBox.getYMax() + side, 'upper') )
+          xMin = min( xMin, landing.getXMin() )
+          xMax = max( xMax, landing.getXMax() )
+
+          # In a VH gauge a cut may require a local protrusion beyond
+          # the lateral width of Metal2.  Keep it local, rather than
+          # widening the whole track.  Do not duplicate an existing pad.
+          if landing.getYMin() < trackBox.getYMin() or landing.getYMax() > trackBox.getYMax():
+            if not any( c.getLayer() == metal2 and c.getBoundingBox().contains(landing)
+                        for c in components ):
+              Pad.create( net, metal2, landing )
+
+      # The resulting track and all its overlapping pads form a single
+      # Metal2 region. Ensure that the track alone satisfies minArea,
+      # without relying on a router segment in the parent cell.
+      minLength = self._metal2MinimumLength( trackBox.getHeight() )
+      extra = adjustOnGrid( max(0, minLength - (xMax - xMin)), 'upper' )
+      leftExtra = adjustOnGrid( extra//2, 'lower' )
+      xMin -= leftExtra
+      xMax += extra - leftExtra
+
+      # These horizontal tracks have no anchored endpoints; preserve
+      # their width, Y position and external-component identity.
+      # Use the actual bounding box delta (also handles layer end caps).
+      if xMin < trackBox.getXMin():
+        track.setDxSource( track.getDxSource() - (trackBox.getXMin() - xMin) )
+      if xMax > trackBox.getXMax():
+        track.setDxTarget( track.getDxTarget() + (xMax - trackBox.getXMax()) )
+
+
+  def _computeImplantMargins ( self ):
+    # The transistor implant must enclose both the active area and the
+    # channel region (active intersect poly), which has its own rule.
+    self.tImplantActiveX = 0
+    self.tImplantActiveY = 0
+    self.tImplantMarginX = 0
+    self.tImplantMarginY = 0
+    if self.tImplantLayer is None: return
+
+    activeX, activeY = rules.getEnclosure( self.tImplantName, 'active' )
+    gateX,   gateY   = rules.getGateEnclosure( self.tImplantName )
+    # The first/last channel edges are inset from the active's X edges.
+    # In Y, the channel spans the entire transistor active width.
+    gateInsetX = max( 0, self.sideActiveWidth - self.L//2 )
+    self.tImplantActiveX = adjustOnGrid( activeX, 'upper' )
+    self.tImplantActiveY = adjustOnGrid( activeY, 'upper' )
+    self.tImplantMarginX = adjustOnGrid( max(self.tImplantActiveX, gateX - gateInsetX), 'upper' )
+    self.tImplantMarginY = adjustOnGrid( max(self.tImplantActiveY, gateY), 'upper' )
+
+
+  def _implantBulkAxisClearance ( self, implantMargin ):
+    # Required distance from the transistor active edge to the opposite
+    # bulk-contact axis, including its active half-width and mask spacing.
+    # Use both directional values conservatively for spacing.
+    clearance = self.minSpacing_active
+    if self.bImplantLayer is not None:
+      bulkEnclosure = max( rules.getEnclosure(self.bImplantName, 'active') )
+      maskSpacing = max( rules.getLayerRuleValues('minSpacing', 'nImplant', 'pImplant') )
+      clearance = max( clearance, implantMargin + bulkEnclosure + maskSpacing )
+    else:
+      maskSpacing = max( rules.getLayerRuleValues('minSpacing', self.tImplantName, 'active') )
+      clearance = max( clearance, implantMargin + maskSpacing )
+    return self.minWidth_cut0//2 + self.minEnclosure_active_cut0 + clearance
+
+
   def computeDimensions ( self ):
     if self.dimensioned: return
     self.dimensioned = True
@@ -924,6 +1115,12 @@ class Stack ( object ):
     width2 = self.minWidth_cut1 + self.minEnclosure_metal1_cut1*2 
     self.wire1Width = max( self.minWidth_metal1, width1, width2 )
 
+    # The legacy minEnclosure attributes return only the first value.
+    # Read the complete rule for the longitudinal endcap.  Use the larger
+    # of the two values in Y so that neither enclosure is lost.
+    self.metal1Cut0Endcap = (self.minWidth_cut0+1)//2 + max( rules.getEnclosure('metal1', 'cut0') )
+    self.metal1Cut1Endcap = (self.minWidth_cut1+1)//2 + max( rules.getEnclosure('metal1', 'cut1') )
+
     pitch1 = self.minWidth_metal2 + self.minSpacing_metal2
     pitch2 = self.minWidth_cut1 + self.minEnclosure_metal2_cut1*2 + self.minSpacing_metal2
     self.metal2TechnoPitch = max( pitch1, pitch2 )
@@ -940,6 +1137,9 @@ class Stack ( object ):
       self.wire3Width = self.minWidth_metal3
     else:
       self.wire2Width = max( self.minWidth_metal2, width1 )
+
+    self.metal2CapSpacing = max( self.minSpacing_metal2 + self.minWidth_metal2//2
+                               , self.minSpacing_metal3 + self.minWidth_metal3//2 )
 
     pitch1 = self.minGateSpacing_poly + self.minWidth_cut0
     pitch2 = self.minSpacing_cut1 + self.minWidth_cut1
@@ -975,6 +1175,8 @@ class Stack ( object ):
                          + self.metal1ToGate             \
                          + self.L//2
 
+    self._computeImplantMargins()
+
     hTrackDistance1 = self.minWidth_cut0//2 + self.minSpacing_cut0_active
     hTrackDistance2 = self.minWidth_cut0//2 + self.minEnclosure_poly_cut0 + self.minSpacing_poly_active
     self.hTrackDistance = max( hTrackDistance1, hTrackDistance2 )
@@ -1005,15 +1207,64 @@ class Stack ( object ):
       self.vBulkDistance = max( vBulkDistance1
                               , self.minWidth_cut0//2 + self.minEnclosure_active_cut0 + clearance )
 
-    activeHeight  = self.w + 2*self.hTrackDistance
+    # The X size already includes the transistor implant margin. Reserve
+    # the remaining required clearance to any opposite side-bulk axis.
+    if self.tImplantLayer is not None and (self.hasWestBulk() or self.hasEastBulk()):
+      self.vBulkDistance = max( self.vBulkDistance
+                              , self._implantBulkAxisClearance(self.tImplantMarginX) - self.tImplantMarginX )
+
+    # Place the lower active edge on the physical grid, not the center.
+    # Reserve enough room for at least one legal grid-aligned placement,
+    # even when the minimum track clearance is not a grid multiple.
+    bottomTrackY = self.getBotTrackY(0) + self.getHorizontalWidth(self.botWTracks[0])
+    bottomClearance = self.hTrackDistance
+    topClearance    = self.hTrackDistance
+    if self.tImplantLayer is not None:
+      # Distance from first top track to the top of the abutment box.
+      topTrackOffset = self.horPitch * sum(self.topWTracks[:self.topTracksNb()-1])
+      # Keep the explicit transistor mask inside the cell.
+      bottomClearance = max( bottomClearance, self.tImplantMarginY - bottomTrackY )
+      topClearance    = max( topClearance, self.tImplantMarginY - topTrackOffset )
+      # Account for the actual positions of the horizontal bulk axes.
+      if self.hasSouthBulk() or self.hasNorthBulk():
+        bulkClearance = self._implantBulkAxisClearance(self.tImplantMarginY)
+        if self.hasSouthBulk():
+          bottomClearance = max( bottomClearance, self.horPitch + bulkClearance - bottomTrackY )
+        if self.hasNorthBulk():
+          topClearance = max( topClearance, self.horPitch + bulkClearance - topTrackOffset )
+
+    activeYMin   = adjustOnGrid( bottomTrackY + bottomClearance, 'upper' )
+    activeHeight = activeYMin - bottomTrackY + self.w + topClearance
     self.ypitches = activeHeight // self.horPitch
     if activeHeight % self.horPitch: self.ypitches += 1
     if (self.ypitches + self.tracksNbPitch()) % 2: self.ypitches += 1
 
-    diffusionWidth = (self.sideActiveWidth + self.minEnclosure_tImplant_active)*2 + (self.NFs-1)*self.gatePitch
-    deviceMinWidth = diffusionWidth
-    if self.flags & Stack.WestBulk: deviceMinWidth += self.vBulkDistance + self.verPitch
-    if self.flags & Stack.EastBulk: deviceMinWidth += self.vBulkDistance + self.verPitch
+    # The physical active length is a sum of the gate pitch and both
+    # diffusion end dimensions.  Its midpoint is not necessarily on the
+    # drawing grid, even when both edges can be.
+    activeLength = (self.NFs-1)*self.gatePitch + 2*self.sideActiveWidth
+    if activeLength != adjustOnGrid( activeLength, 'near' ):
+      raise Error( 3, 'Stack.computeDimensions(): Active length in X is not a multiple of the physical grid.' )
+
+    diffusionWidth = activeLength + 2*self.tImplantMarginX
+
+    # Reserve the original side-bulk clearances, also accounting for
+    # the actual bulk axes (horPitch in the current layout code).
+    # This matters when the two routing pitches differ.
+    sideReserve = self.vBulkDistance + max( self.verPitch, self.horPitch )
+    westReserve = sideReserve if self.hasWestBulk() else 0
+    eastReserve = sideReserve if self.hasEastBulk() else 0
+
+    # Reserve room for a legal on-grid placement before rounding the
+    # abutment box to an even number of routing pitches.  A half-grid
+    # centering remainder must not reduce either side enclosure.
+    activeXMin = adjustOnGrid( westReserve + self.tImplantMarginX, 'upper' )
+    deviceMinWidth = activeXMin + activeLength + self.tImplantMarginX + eastReserve
+
+    # Leave enough room for a nominal horizontal Metal2 track of legal
+    # area, even for a very small transistor stack.
+    deviceMinWidth = max( deviceMinWidth
+                        , 2*self.metal2CapSpacing + self._metal2MinimumLength(self.wire2Width) )
 
     self.xpitches  = deviceMinWidth // self.verPitch
     if self.xpitches % 2:
@@ -1021,29 +1272,43 @@ class Stack ( object ):
     else:
       if diffusionWidth % self.verPitch:
         self.xpitches += 2
+    # Do not under-allocate the complete width when bulk margins are present.
+    if self.xpitches*self.verPitch < deviceMinWidth: self.xpitches += 2
     
-    self.activeOffsetY = self.getBotTrackY(0) + self.getHorizontalWidth(self.botWTracks[0]) \
-                       + self.hTrackDistance \
-                       + (self.ypitches*self.horPitch - activeHeight)//2 \
+    # Keep the active width unchanged and select the legal grid point
+    # closest to the ideal centered position between the routing tracks.
+    topTrackY  = self.getTopTrackY(0)
+    activeYMax = adjustOnGrid( topTrackY - topClearance - self.w, 'lower' )
+    centeredY  = (bottomTrackY + topTrackY - self.w)//2
+    self.activeOffsetY = max( activeYMin
+                           , min( adjustOnGrid(centeredY, 'near'), activeYMax ) )
 
     self.bbHeight      = self.getLastTopTrackY() 
 
-    self.bbWidth       = self.xpitches * self.verPitch
-    diffusionRealWidth = self.bbWidth
-    if self.flags & Stack.WestBulk: diffusionRealWidth -= self.vBulkDistance + self.verPitch
-    if self.flags & Stack.EastBulk: diffusionRealWidth -= self.vBulkDistance + self.verPitch
-    self.activeOffsetX = self.minEnclosure_tImplant_active + (diffusionRealWidth - diffusionWidth)//2
-    if self.flags & Stack.WestBulk: self.activeOffsetX += self.vBulkDistance + self.verPitch
+    self.bbWidth = self.xpitches * self.verPitch
+
+    # Center the complete stack by placing its LEFT ACTIVE EDGE on the
+    # physical grid.  Preserve the active length, all internal gate and
+    # diffusion dimensions, and the minimum clearance on both sides.
+    # An exactly centered stack may be half a grid off-grid; choose
+    # the closest legal origin rather than snapping individual shapes.
+    activeXMax = adjustOnGrid( self.bbWidth - eastReserve
+                             - self.tImplantMarginX - activeLength, 'lower' )
+    if activeXMin > activeXMax:
+      raise Error( 3, 'Stack.computeDimensions(): No grid-aligned active offset in X fits the cell.' )
+    centeredX = (westReserve + self.bbWidth - eastReserve - activeLength)//2
+    self.activeOffsetX = max( activeXMin
+                           , min( adjustOnGrid(centeredX, 'near'), activeXMax ) )
 
     self.boundingBox = Box( 0, 0, self.bbWidth, self.bbHeight )
     self.activeBox   = Box( self.activeOffsetX
                           , self.activeOffsetY
-                          , self.activeOffsetX + (self.NFs - 1) * self.gatePitch + 2*self.sideActiveWidth
+                          , self.activeOffsetX + activeLength
                           , self.activeOffsetY + self.w
                           )
 
     westBulkX  = self.activeOffsetX
-    eastBulkX  = self.activeOffsetX + diffusionWidth - self.minEnclosure_tImplant_active*2
+    eastBulkX  = self.activeOffsetX + diffusionWidth - self.tImplantMarginX*2
     southBulkY = self.boundingBox.getYMin() + self.horPitch
     northBulkY = self.boundingBox.getYMax() - self.horPitch
     
@@ -1151,9 +1416,9 @@ class Stack ( object ):
       
         self.drawSourceDrain( axis, self.wirings[2*i], width, NRC )
 
-      capSpacing = self.minSpacing_metal2 + self.minWidth_metal2//2
-      capSpacing = max( capSpacing, self.minSpacing_metal3 + self.minWidth_metal3//2 )
-      
+      capSpacing = self.metal2CapSpacing
+      metal2Tracks = []
+
       metal2  = rules.getRealLayer( 'metal2' )
       metal3  = rules.getRealLayer( 'metal3' )
       trackNb = 0
@@ -1166,6 +1431,7 @@ class Stack ( object ):
                              , self.wire2Width      + self.getHorizontalWidth(self.topWTracks[i])
                              , capSpacing
                              , self.bbWidth - capSpacing )
+        metal2Tracks.append( h )
         if self.isVH:
           h = Horizontal.create( self.topTracks[i]
                                , metal3
@@ -1185,6 +1451,7 @@ class Stack ( object ):
                              , self.wire2Width      + self.getHorizontalWidth(self.botWTracks[i])
                              , capSpacing
                              , self.bbWidth - capSpacing )
+        metal2Tracks.append( h )
         if self.isVH:
           h = Horizontal.create( self.botTracks[i]
                                , metal3
@@ -1197,6 +1464,14 @@ class Stack ( object ):
       
       for bulk in self.bulks:
         if bulk: bulk.doLayout()
+
+      # Source/drain, gate and bulk vias are now all present.
+      self._completeMetal2Tracks( metal2Tracks )
+
+      # All perpendicular straps are now available.  Complete their
+      # corner connections using the actual generated Metal1 boxes.
+      for bulk in self.bulks:
+        if bulk: bulk.connectMetal1Corners()
       
       UpdateSession.close()
 
@@ -1230,11 +1505,11 @@ class Stack ( object ):
     # above is drawn in either case.
     if self.tImplantLayer is None: return
 
-    width       = width  + 2*self.minEnclosure_tImplant_active 
-    length      = length + 2*self.minEnclosure_tImplant_active 
+    width       = width  + 2*self.tImplantMarginY
+    length      = length + 2*self.tImplantMarginX
     axis        = width // 2
-    xoffset     = self.activeOffsetX - self.minEnclosure_tImplant_active
-    yoffset     = self.activeOffsetY - self.minEnclosure_tImplant_active
+    xoffset     = self.activeOffsetX - self.tImplantMarginX
+    yoffset     = self.activeOffsetY - self.tImplantMarginY
     segment     = Horizontal.create( tImplantNet
                                    , self.tImplantLayer
                                    , yoffset+axis
@@ -1251,6 +1526,58 @@ class Stack ( object ):
     return
 
 
+  def _computeGateContacts ( self, axis, contactWidth ):
+    # The cuts of a via stack share a center.  Their half-widths must
+    # therefore have the same phase on the physical drawing grid.
+    grid     = DbU.fromGrid( 1 )
+    halfCut0 = self.minWidth_cut0//2
+    cutSizes = [ self.minWidth_cut0, self.minWidth_cut1 ]
+    if self.isVH: cutSizes.append( self.minWidth_cut2 )
+    for size in cutSizes:
+      if size % grid or size % 2 or (size//2 - halfCut0) % grid:
+        raise Error( 3, 'Stack._computeGateContacts(): Cut sizes do not admit a common grid-aligned center.' )
+
+    enclosure = self.minEnclosure_poly_cut0
+    # Limit the center of the outermost Cont cuts to the existing poly pad.
+    # Snap the lower edge of Cont, then translate by its half-width.
+    xMin = adjustOnGrid( axis - contactWidth//2 + enclosure, 'upper' ) + halfCut0
+    xMax = adjustOnGrid( axis + contactWidth//2 - enclosure - self.minWidth_cut0, 'lower' ) + halfCut0
+    if xMin > xMax:
+      raise Error( 3, 'Stack._computeGateContacts(): No grid-aligned cut fits within poly enclosure.' )
+
+    # Respect the spacing rules of all cut layers actually drawn.
+    minPitch = max( self.gateVia1Pitch, self.minWidth_cut0 + self.minSpacing_cut0 )
+    if self.isVH: minPitch = max( minPitch, self.minWidth_cut2 + self.minSpacing_cut2 )
+    minPitch = adjustOnGrid( minPitch, 'upper' )
+
+    # Preserve the original contact count whenever it is feasible on grid.
+    contactsNb = max( 1, (contactWidth - 2*enclosure)//self.gateVia1Pitch )
+    contactsNb = min( contactsNb, 1 + (xMax - xMin)//minPitch )
+
+    def candidate ( pitch ):
+      span = (contactsNb - 1)*pitch
+      # For an odd number of internal DBUs in the span, examine both
+      # adjacent grid positions instead of biasing the center by truncation.
+      target = axis - span//2 - halfCut0
+      starts = [ adjustOnGrid(target, mode) + halfCut0 for mode in ('lower', 'upper') ]
+      starts = [ max(xMin, min(x, xMax - span)) for x in starts ]
+      return min( (abs(2*x + span - 2*axis),
+                   abs(pitch*contactsNb - contactWidth), pitch, x) for x in starts )
+
+    if contactsNb == 1:
+      _, _, pitch, first = candidate( 0 )
+    else:
+      maxPitch = adjustOnGrid( (xMax - xMin)//(contactsNb - 1), 'lower' )
+      preferredPitch = adjustOnGrid( contactWidth//contactsNb, 'near' )
+      preferredPitch = max( minPitch, min(preferredPitch, maxPitch) )
+      # An adjacent grid pitch can preserve exact mirror symmetry where
+      # the preferred pitch would put the array centroid half a grid away.
+      pitches = [ p for p in (preferredPitch - grid, preferredPitch, preferredPitch + grid)
+                    if minPitch <= p <= maxPitch ]
+      _, _, pitch, first = min( candidate(p) for p in pitches )
+    return (contactsNb, pitch, first)
+
+
   def drawGate ( self, axis, wiring ):
     trace( 100, '\tStack.drawGate(): %s\n' % wiring )
 
@@ -1263,22 +1590,23 @@ class Stack ( object ):
     metal3  = rules.getRealLayer( 'metal3' )
     width   = self.L
 
+    # Free poly ends must be on the physical grid without reducing the
+    # minimum extension of the gate beyond the active region.
     if wiring.isTop(): ytarget = self.getTopTrackY( wiring.topTrack )
-    else:              ytarget = self.activeOffsetY + self.minExtension_poly_active + self.w
+    else:              ytarget = adjustOnGrid( self.activeOffsetY + self.w
+                                              + self.minExtension_poly_active, 'upper' )
 
     if wiring.isBot(): ysource = self.getBotTrackY( wiring.botTrack )
-    else:              ysource = self.activeOffsetY - self.minExtension_poly_active
+    else:              ysource = adjustOnGrid( self.activeOffsetY
+                                              - self.minExtension_poly_active, 'lower' )
 
     segment = Vertical.create( wiring.net, gate, axis, width, ysource, ytarget )
 
+    if not wiring.isTop() and not wiring.isBot(): return
+
     contactHeight = self.minWidth_cut0 + 2*self.minEnclosure_poly_cut0
     contactWidth  = max( contactHeight, self.L )
-    contactsNb    = (contactWidth - 2*self.minEnclosure_poly_cut0) // self.gateVia1Pitch
-    if contactsNb:
-      contactPitch = contactWidth // contactsNb
-    else:
-      contactsNb   = 1
-      contactPitch = self.L
+    contactsNb, contactPitch, firstContact = self._computeGateContacts( axis, contactWidth )
 
     gateVia1Overlap = max( self.minEnclosure_metal1_cut0, self.minEnclosure_metal1_cut1 )
     gateVia1Side    = max( self.minWidth_cut1, self.minWidth_cut0 )
@@ -1288,9 +1616,10 @@ class Stack ( object ):
 
       isTopConnect = connector[2]
       yoffset      = connector[1]
-      xcontact     = axis - self.L//2 + contactPitch//2
+      xcontact     = firstContact
       contactBb    = Box( axis, yoffset ).inflate( contactWidth//2, contactHeight//2)
-      width        = gateVia1Side + 2*gateVia1Overlap + self.getWiringWidth(wiring, isTopConnect)
+      width        = self._metal1EndcapHeight( gateVia1Side + 2*gateVia1Overlap ) \
+                   + self.getWiringWidth(wiring, isTopConnect)
       y            = yoffset + self.getWiringWidth(wiring, isTopConnect)//2
       rowHeight    = self.horPitch
 
@@ -1343,6 +1672,43 @@ class Stack ( object ):
     return
 
 
+  def _computeDiffusionRows ( self ):
+    # Work with the lower edge of a cut, not its center.  A contact center
+    # need not be on the physical grid when its half-size is off-grid.
+    cut       = self.minWidth_cut0
+    enclosure = self.minEnclosure_active_cut0
+    minPitch  = adjustOnGrid( self.contactDiffPitch, 'upper' )
+    rows      = max( 1, (self.w - 2*enclosure) // self.contactDiffPitch )
+
+    # Keep the existing narrow-device behavior: drawSourceDrain() adds
+    # an active extension around this single row.
+    if self.w < 2*enclosure + cut:
+      yedge = adjustOnGrid( self.activeOffsetY + (self.w - cut)//2, 'near' )
+      return (1, 0, yedge + cut//2)
+
+    # Legal positions of the lower edge of a cut, including active enclosure.
+    yMin = adjustOnGrid( self.activeOffsetY + enclosure, 'upper' )
+    yMax = adjustOnGrid( self.activeOffsetY + self.w - enclosure - cut, 'lower' )
+    if yMin > yMax:
+      raise Error( 3, 'Stack._computeDiffusionRows(): No grid-aligned cut fits within active enclosure.' )
+
+    # Preserve the previous row count whenever feasible.  A technology
+    # whose minimum pitch is not a grid multiple may require fewer rows.
+    rows = min( rows, 1 + (yMax - yMin)//minPitch )
+    ypitch = 0
+    if rows > 1:
+      preferredPitch = adjustOnGrid( self.w//rows, 'near' )
+      maxPitch = adjustOnGrid( (yMax - yMin)//(rows - 1), 'lower' )
+      ypitch = min( max(minPitch, preferredPitch), maxPitch )
+
+    # Center the whole array (not each cut independently), then clamp
+    # the first edge to the legal interval.  All following edges stay on grid.
+    span  = (rows - 1)*ypitch
+    yedge = adjustOnGrid( self.activeOffsetY + (self.w - cut - span)//2, 'near' )
+    yedge = max( yMin, min(yedge, yMax - span) )
+    return (rows, ypitch, yedge + cut//2)
+
+
   def drawSourceDrain ( self, axis, wiring, width, cols ):
     trace( 100, '\tStack.drawSourceDrain(): %s @%s width:%s NRC=%d\n' \
            % (wiring, DbU.getValueString(axis), DbU.getValueString(width), cols ) )
@@ -1353,9 +1719,7 @@ class Stack ( object ):
     cut0    = rules.getRealLayer( 'cut0' )
     cut1    = rules.getRealLayer( 'cut1' )
     cut2    = rules.getRealLayer( 'cut2' )
-    rows    = max( 1, (self.w - 2*self.minEnclosure_active_cut0) // self.contactDiffPitch )
-    ypitch  = self.w // rows
-    yoffset = self.activeOffsetY + ypitch//2
+    rows, ypitch, yoffset = self._computeDiffusionRows()
     xpitch  = self.contactDiffPitch
     ypitch2 = self.horPitch
     xoffset = axis - (self.contactDiffPitch * (cols - 1))//2
@@ -1370,7 +1734,7 @@ class Stack ( object ):
       # Narrow devices may need an additional active extension at a
       # contact. Its implant mask follows the same technology policy.
       if self.tImplantLayer is not None:
-        box.inflate( self.minEnclosure_tImplant_active )
+        box.inflate( self.tImplantActiveX, self.tImplantActiveY )
         Pad.create( wiring.net, self.tImplantLayer, box )
 
     for j in range(rows):
@@ -1392,12 +1756,13 @@ class Stack ( object ):
                         , ytarget + j*ypitch2
                         , self.minWidth_cut1
                         , self.minWidth_cut1 )
-          Contact.create( wiring.net
-                        , cut2
-                        , xoffset + i*xpitch
-                        , ytarget + j*ypitch2
-                        , self.minWidth_cut2
-                        , self.minWidth_cut2 )
+          if self.isVH:
+            Contact.create( wiring.net
+                          , cut2
+                          , xoffset + i*xpitch
+                          , ytarget + j*ypitch2
+                          , self.minWidth_cut2
+                          , self.minWidth_cut2 )
 
         enable = False
         if wiring.net == self.bulkNet: enable = True
@@ -1430,12 +1795,13 @@ class Stack ( object ):
                         , ysource + j*ypitch2
                         , self.minWidth_cut1
                         , self.minWidth_cut1 )
-          Contact.create( wiring.net
-                        , cut2
-                        , xoffset + i*xpitch
-                        , ysource + j*ypitch2
-                        , self.minWidth_cut2
-                        , self.minWidth_cut2 )
+          if self.isVH:
+            Contact.create( wiring.net
+                          , cut2
+                          , xoffset + i*xpitch
+                          , ysource + j*ypitch2
+                          , self.minWidth_cut2
+                          , self.minWidth_cut2 )
 
         if self.bulks[1]:
           if self.isBotTrack(wiring.net) or wiring.net == self.bulkNet:
@@ -1458,18 +1824,21 @@ class Stack ( object ):
     else:
       ysource = yoffset
 
+    # The vertical wire keeps its lateral width.  Extend only the
+    # terminal contacts in the longitudinal direction.
+    endcapHeight = self._metal1EndcapHeight( self.wire1Width )
     bcontact = Contact.create( wiring.net
                              , metal1
                              , axis
                              , ysource
                              , width
-                             , self.wire1Width )
+                             , endcapHeight )
     tcontact = Contact.create( wiring.net
                              , metal1
                              , axis
                              , ytarget
                              , width
-                             , self.wire1Width )
+                             , endcapHeight )
     segment = Vertical.create( bcontact, tcontact, metal1, axis, width )
 
     return
