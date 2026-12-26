@@ -234,7 +234,7 @@ namespace Anabatic {
                       << DbU::getValueString(constraintMax) << "]"
                       << endl;
 
-    set<AutoContact*> contacts;
+    set<AutoContact*,DBo::CompareById> contacts;
     contacts.insert( getAutoSource() );
     contacts.insert( getAutoTarget() );
 
@@ -354,6 +354,12 @@ namespace Anabatic {
     Interval     targetConstraints = Interval(target->getCBYMin(),target->getCBYMax());
     bool         sourceGoStraight  = source->getGCell()->isGoStraight();
     bool         targetGoStraight  = target->getGCell()->isGoStraight();
+    DbU::Unit    height            = 0;
+
+    if (isShortTerminal()) {
+      cdebug_tabw(149,-1);
+      return false;
+    }
 
   // Expand by a tiny amount for the "contains" to work for sure.
     sourceConstraints.inflate( 1 );
@@ -968,6 +974,9 @@ namespace Anabatic {
     AutoContact*  autoSource = getAutoSource();
     GCell*        begin      = autoSource->getGCell();
     GCell*        end        = autoTarget->getGCell();
+
+    cdebug_log(149,0) << "begin=" << begin << endl;
+    cdebug_log(149,0) << "end  =" << end   << endl;
 
     if (not autoSource->canDrag()) unsetFlags( SegDrag|SegDragSameLayer );
 

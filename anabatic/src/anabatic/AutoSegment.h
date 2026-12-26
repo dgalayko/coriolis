@@ -273,6 +273,7 @@ namespace Anabatic {
       inline         bool                isWide                     () const;
       inline         bool                isShortNet                 () const;
       inline         bool                isNoMoveUp                 () const;
+                     bool                isShortTerminal            () const;
              virtual bool                _canSlacken                () const = 0;
                      bool                canReduce                  ( Flags flags=Flags::WithPerpands ) const;
                      bool                mustRaise                  () const;
@@ -381,8 +382,8 @@ namespace Anabatic {
       inline         void                setParent                  ( AutoSegment* );
                      void                revalidate                 ();
                      bool                promoteToPref              ( Flags );
-                     AutoSegment*        makeDogleg                 ( AutoContact* );
-                     Flags               makeDogleg                 ( Interval, Flags flags=Flags::NoFlags );
+                     Flags               makeDogleg                 ( AutoContact*, AutoSegment*& parallel );
+                     Flags               makeDoglegI                ( Interval, Flags flags=Flags::NoFlags );
                      Flags               makeDogleg                 ( GCell*  , Flags flags=Flags::NoFlags );
              virtual Flags               _makeDogleg                ( GCell*  , Flags flags ) = 0;
              virtual bool                moveULeft                  () = 0;

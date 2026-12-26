@@ -220,7 +220,7 @@ namespace Anabatic {
                       << DbU::getValueString(constraintMax) << "]"
                       << endl;
 
-    set<AutoContact*> contacts;
+    set<AutoContact*,DBo::CompareById> contacts;
     contacts.insert( getAutoSource() );
     contacts.insert( getAutoTarget() );
 
@@ -337,6 +337,11 @@ namespace Anabatic {
     Interval targetConstraints = Interval(getAutoTarget()->getCBXMin(),getAutoTarget()->getCBXMax());
     bool     sourceGoStraight  = getAutoSource()->getGCell()->isGoStraight();
     bool     targetGoStraight  = getAutoTarget()->getGCell()->isGoStraight();
+
+    if (isShortTerminal()) {
+      cdebug_tabw(149,-1);
+      return false;
+    }
 
   // Expand by a tiny amount for the "contains" to work for sure.
     sourceConstraints.inflate( 1 );

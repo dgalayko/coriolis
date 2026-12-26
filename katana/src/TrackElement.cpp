@@ -170,6 +170,7 @@ namespace Katana {
   bool           TrackElement::isNonPref            () const { return false; }
   bool           TrackElement::isNonPrefOnVSmall    () const { return false; }
   bool           TrackElement::isShortNet           () const { return false; }
+  bool           TrackElement::isShortTerminal      () const { return false; }
 // Predicates.
   bool           TrackElement::isFixedSpan          () const { return false; }
   bool           TrackElement::isFixedSpanRp        () const { return false; }
@@ -180,7 +181,7 @@ namespace Katana {
   bool           TrackElement::canMoveUp            ( float, Flags ) const { return false; };
   bool           TrackElement::canDogleg            () { return false; };
   bool           TrackElement::canDogleg            ( Interval ) { return false; };
-  bool           TrackElement::canDogleg            ( Anabatic::GCell*, Flags ) { return false; };
+  bool           TrackElement::canDogleg            ( Anabatic::GCell*, GCellsSegments&, Flags ) { return false; };
   bool           TrackElement::canRealign           () const { return false; };
   bool           TrackElement::canPromoteToPref     ( Flags ) const { return false; };
 // Accessors.
@@ -217,9 +218,9 @@ namespace Katana {
   void           TrackElement::updateTrackSpan      () { }
   void           TrackElement::setAxis              ( DbU::Unit, Flags flags ) { }
   TrackElement*  TrackElement::promoteToPref        () { return nullptr; }
-  TrackElement*  TrackElement::makeDogleg           () { return nullptr; }
-  Flags          TrackElement::makeDogleg           ( Interval, TrackElement*&, TrackElement*&, Flags )         { return Flags::NoFlags; }
-  TrackElement*  TrackElement::makeDogleg           ( Anabatic::GCell*, TrackElement*&, TrackElement*&, Flags ) { return nullptr; }
+  bool           TrackElement::makeDogleg           () { return false; }
+  bool           TrackElement::makeDogleg           ( Interval, TrackElement*&, TrackElement*&, Flags ) { return false; }
+  bool           TrackElement::makeDogleg           ( Anabatic::GCell*, AutoSegment*, TrackElement*&, TrackElement*&, Flags ) { return false; }
   void           TrackElement::_postDoglegs         ( TrackElement*&, TrackElement*& ) { }
   bool           TrackElement::moveAside            ( Flags ) { return false; }
   bool           TrackElement::slacken              ( Flags ) { return false; }
@@ -301,11 +302,11 @@ namespace Katana {
   }
 
 
-  size_t  TrackElement::getGCells ( vector<GCell*>& gcells ) const
-  {
-    vector<GCell*>().swap( gcells );
-    return gcells.size();
-  }
+  // size_t  TrackElement::getGCells ( GCellSegs& gcells ) const
+  // {
+  //   GCellSegs().swap( gcells );
+  //   return gcells.size();
+  // }
 
 
   void  TrackElement::incOverlapCost ( TrackCost& cost ) const
@@ -339,6 +340,19 @@ namespace Katana {
     setFlags( TElemLocked );
 
     cdebug_tabw(159,-1);
+  }
+
+
+  bool  TrackElement::makeDogleg ( Anabatic::GCell* gcell, AutoSegment* breakSegment, Flags flags )
+  {
+    cdebug_log(159,0) << "TrackElement::makeDogleg(GCell*,AutoSegment*,Flags)" << std::endl;
+
+    TrackElement* perpandicular = nullptr;
+    TrackElement* parallel      = nullptr;
+
+    makeDogleg( gcell, breakSegment, perpandicular, parallel, flags );
+
+    return (perpandicular != nullptr);
   }
 
 
