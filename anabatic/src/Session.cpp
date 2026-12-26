@@ -94,6 +94,9 @@ namespace Anabatic {
   {
     UpdateSession::open();
     _session = this;
+
+    // Initialize the technology tables for this session's routing gauge.
+    AutoSegment::initialize();
   }
 
 

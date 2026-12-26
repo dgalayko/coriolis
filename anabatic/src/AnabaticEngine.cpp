@@ -608,7 +608,6 @@ namespace Anabatic {
     }
 
     openSession();
-    AutoSegment::initialize();
     GCell::create( this );
     checkPlacement();
     Session::close();

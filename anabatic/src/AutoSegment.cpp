@@ -454,8 +454,7 @@ namespace Anabatic {
   size_t                         AutoSegment::_movedUp       = 0;
   bool                           AutoSegment::_analogMode    = false;
   bool                           AutoSegment::_shortNetMode  = false;
-  bool                           AutoSegment::_initialized   = false;
-  vector< array<DbU::Unit*,7> >  AutoSegment::_extensionCaps;
+  vector< array<DbU::Unit,7> >   AutoSegment::_extensionCaps;
   vector< bool >                 AutoSegment::_canReduceUp;
 
 
@@ -525,89 +524,82 @@ namespace Anabatic {
 
   void  AutoSegment::initialize ()
   {
-#define SHOW_WIRE_CAP_TABLE 1
-#if SHOW_WIRE_CAP_TABLE
-    cerr << "AutoSegment::initialize()" << endl;
-#endif
+    cdebug_log(145,0) << "AutoSegment::initialize()" << endl;
 
-    _initialized = true;
-   DbU::Unit twoGrid = DbU::fromGrid( 2 );
-    for ( size_t depth=0 ; depth<Session::getDepth() ; ++depth ) {
+    // The static tables describe the currently open routing session.
+    // Resize and overwrite all entries, including when the gauge changes.
+    size_t    depthCount = Session::getDepth();
+    DbU::Unit twoGrid    = DbU::fromGrid( 2 );
+    _extensionCaps.resize( depthCount );
+    _canReduceUp.resize( depthCount );
+
+    for ( size_t depth=0 ; depth<depthCount ; ++depth ) {
       const Layer* routingLayer     = Session::getRoutingLayer( depth );
-      DbU::Unit*   viaToTopCap      = new DbU::Unit ( 0 );
-      DbU::Unit*   viaToTopCapNp    = new DbU::Unit ( 0 );
-      DbU::Unit*   viaToBottomCap   = new DbU::Unit ( 0 );
-      DbU::Unit*   viaToBottomCapNp = new DbU::Unit ( 0 );
-      DbU::Unit*   viaToSameCap     = new DbU::Unit ( 0 );
-      DbU::Unit*   viaToSameCapNp   = new DbU::Unit ( 0 );
-      DbU::Unit*   minimalLength    = new DbU::Unit ( 0 );
+      DbU::Unit    viaToTopCap      = 0;
+      DbU::Unit    viaToTopCapNp    = 0;
+      DbU::Unit    viaToBottomCap   = 0;
+      DbU::Unit    viaToBottomCapNp = 0;
+      DbU::Unit    viaToSameCap     = Session::getPWireWidth(depth) / 2;
+      DbU::Unit    viaToSameCapNp   = Session::getWireWidth(depth) / 2;
+      DbU::Unit    minimalLength    = 0;
       bool         isVertical       = (depth == 0) or (Session::getLayerGauge(depth)->isVertical());
       uint32_t     flags            = (isVertical) ? Layer::EnclosureV : Layer::EnclosureH ;
       uint32_t     flagsNp          = (isVertical) ? Layer::EnclosureH : Layer::EnclosureV ;
 
-#if SHOW_WIRE_CAP_TABLE
-      cerr << "  " << depth << ":"   << Session::getLayerGauge(depth)->getLayer()->getName()
-           << " isVertical:" << Session::getLayerGauge(depth)->isVertical() << endl;
-      cerr << "    minimalSpacing:   "
-           << DbU::getValueString( Session::getLayerGauge(depth)->getLayer()->getMinimalSpacing() ) << endl;
-#endif
-
-      *viaToSameCap   = Session::getPWireWidth(depth) / 2;
-      *viaToSameCapNp = Session::getWireWidth(depth) / 2;
-      //*viaToSameCapNp = routingLayer->getMinimalSpacing() / 2;
-
     // Bottom metal of the VIA going *up*.
       const Layer* viaLayer = dynamic_cast<const ViaLayer*>( Session::getContactLayer(depth) );
       if (viaLayer) {
-        *viaToTopCap   = Session::getViaWidth(depth)/2 + viaLayer->getBottomEnclosure( flags );
-        *viaToTopCapNp = Session::getViaWidth(depth)/2 + viaLayer->getBottomEnclosure( flagsNp );
+        viaToTopCap   = Session::getViaWidth(depth)/2 + viaLayer->getBottomEnclosure( flags );
+        viaToTopCapNp = Session::getViaWidth(depth)/2 + viaLayer->getBottomEnclosure( flagsNp );
       }
 
     // Top metal of the VIA going *down*.
       if (depth > 0) {
         viaLayer = dynamic_cast<const ViaLayer*>( Session::getContactLayer(depth-1) );
         if (viaLayer) {
-          *viaToBottomCap   = Session::getViaWidth(depth-1)/2 + viaLayer->getTopEnclosure( flags );
-          *viaToBottomCapNp = Session::getViaWidth(depth-1)/2 + viaLayer->getTopEnclosure( flagsNp );
+          viaToBottomCap   = Session::getViaWidth(depth-1)/2 + viaLayer->getTopEnclosure( flags );
+          viaToBottomCapNp = Session::getViaWidth(depth-1)/2 + viaLayer->getTopEnclosure( flagsNp );
         }
       }
 
       double minimalArea = routingLayer->getMinimalArea();
       if (minimalArea != 0.0) {
-        *minimalLength = DbU::fromMicrons( minimalArea / DbU::toMicrons( Session::getWireWidth(depth) ) );
-        DbU::Unit modulo = *minimalLength % twoGrid;
+        minimalLength = DbU::fromMicrons( minimalArea / DbU::toMicrons( Session::getWireWidth(depth) ) );
+        DbU::Unit modulo = minimalLength % twoGrid;
         if (modulo)
-          *minimalLength += twoGrid - modulo;
+          minimalLength += twoGrid - modulo;
       }
 
-#if SHOW_WIRE_CAP_TABLE
-      cerr << "    viaToTop width:   " << DbU::getValueString( Session::getViaWidth(depth) ) << endl;
-      cerr << "    viaToTopCap:      " << DbU::getValueString(*viaToTopCap   ) << endl;
-      if (depth > 0)                                                                          
-        cerr << "    viaToBottom width:" << DbU::getValueString( Session::getViaWidth(depth-1)/2 ) << endl;
-      cerr << "    viaToBottomCap:   " << DbU::getValueString(*viaToBottomCap  ) << endl;
-      cerr << "    viaToSameCap:     " << DbU::getValueString(*viaToSameCap    ) << endl;
-      cerr << "    viaToTopCapNp:    " << DbU::getValueString(*viaToTopCapNp   ) << endl;
-      cerr << "    viaToBottomCapNp: " << DbU::getValueString(*viaToBottomCapNp) << endl;
-      cerr << "    viaToSameCapNp:   " << DbU::getValueString(*viaToSameCapNp  ) << endl;
-      cerr << "    minimal Area:     " << minimalArea << endl;
-      cerr << "    wire width:       " << DbU::getValueString(Session::getWireWidth(depth)) << endl;
-      cerr << "    minimal length:   " << DbU::getValueString(*minimalLength) << endl;
-#endif
+      cdebug_log(145,0) << "  " << depth << ":" << routingLayer->getName()
+                        << " isVertical:" << Session::getLayerGauge(depth)->isVertical() << endl;
+      cdebug_log(145,0) << "    minimalSpacing:   " << DbU::getValueString(routingLayer->getMinimalSpacing()) << endl;
+      cdebug_log(145,0) << "    viaToTop width:   " << DbU::getValueString(Session::getViaWidth(depth)) << endl;
+      cdebug_log(145,0) << "    viaToTopCap:      " << DbU::getValueString(viaToTopCap) << endl;
+      if (depth > 0) {
+        cdebug_log(145,0) << "    viaToBottom width:" << DbU::getValueString(Session::getViaWidth(depth-1)/2) << endl;
+      }
+      cdebug_log(145,0) << "    viaToBottomCap:   " << DbU::getValueString(viaToBottomCap) << endl;
+      cdebug_log(145,0) << "    viaToSameCap:     " << DbU::getValueString(viaToSameCap) << endl;
+      cdebug_log(145,0) << "    viaToTopCapNp:    " << DbU::getValueString(viaToTopCapNp) << endl;
+      cdebug_log(145,0) << "    viaToBottomCapNp: " << DbU::getValueString(viaToBottomCapNp) << endl;
+      cdebug_log(145,0) << "    viaToSameCapNp:   " << DbU::getValueString(viaToSameCapNp) << endl;
+      cdebug_log(145,0) << "    minimal Area:     " << minimalArea << endl;
+      cdebug_log(145,0) << "    wire width:       " << DbU::getValueString(Session::getWireWidth(depth)) << endl;
+      cdebug_log(145,0) << "    minimal length:   " << DbU::getValueString(minimalLength) << endl;
 
-      _extensionCaps.push_back( std::array<DbU::Unit*,7>( {{ viaToTopCap
-                                                           , viaToTopCapNp
-                                                           , viaToBottomCap
-                                                           , viaToBottomCapNp
-                                                           , viaToSameCap
-                                                           , viaToSameCapNp
-                                                           , minimalLength }} ) );
+      _extensionCaps[depth] = {{ viaToTopCap
+                               , viaToTopCapNp
+                               , viaToBottomCap
+                               , viaToBottomCapNp
+                               , viaToSameCap
+                               , viaToSameCapNp
+                               , minimalLength }};
 
       if (depth > 0) {
-        _canReduceUp.push_back(  Session::getLayerGauge(depth-1)->getPitch()
-                              >= Session::getLayerGauge(depth  )->getPitch() );
+        _canReduceUp[depth] = ( Session::getLayerGauge(depth-1)->getPitch()
+                             >= Session::getLayerGauge(depth  )->getPitch() );
       } else
-        _canReduceUp.push_back( true );
+        _canReduceUp[depth] = true;
     }
   }
 
@@ -629,8 +621,6 @@ namespace Anabatic {
     , _parent           (NULL)
     , _observers        ()
   {
-    if (not _initialized) initialize();
-    
     _allocateds++;
 
     if (dynamic_cast<Horizontal*>(segment)) setFlags( SegHorizontal );
