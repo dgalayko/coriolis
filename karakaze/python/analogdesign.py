@@ -221,6 +221,7 @@ class AnalogDesign ( object ):
             net        = self.getNet( netName )
             isExternal = False
             if 'isExternal' in netType: isExternal = netType['isExternal']
+            net.setExternal( isExternal )
 
         for netName, connexions in self.netSpecs.items():
             if not isinstance(netName,str):
