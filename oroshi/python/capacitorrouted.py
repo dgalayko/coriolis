@@ -113,6 +113,13 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
 
 
 
+    @staticmethod
+    def _legacyRoutingXBounds(trackCenters, xMin, xMax, spacing):
+        # Eliminated tracks keep a None center. Enclose the matrix and
+        # the actual surviving tracks, without assuming any net or key order.
+        active = [x for tracks in trackCenters for x in tracks.values() if x is not None]
+        return min([xMin] + active) - spacing, max([xMax] + active) + spacing
+
     ## Draws the complete layout given the capacitor matrix. \c route method is succession
     #  of calls to user-defined methods inside a newly created \c Updatesession.
     #  The following tasks are excecuted :
@@ -148,11 +155,6 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
             trace( 101, '\tminimum before adjust: {0}\n'.format( DbU.getValueString(self.minimumPosition) ))
             trace( 101, '\tdY: {0}\n'.format( DbU.getValueString(dY) ))
 
-            firstVRTId = 't0'
-            lastVRTId  = list(self.vRoutingTrackXCenter[-1].keys())[-1]
-            firstIndex = int(firstVRTId[1])
-            lastIndex  = int( lastVRTId[1])
-            print( lastVRTId )
             if self._mimProfile() and not self.dummyRing:
               centers = [x for tracks in self.vRoutingTrackXCenter for x in tracks.values() if x is not None]
               margin = self._ceilGrid(self.vRoutingTrack_width//2 + self.minSpacing_access)
@@ -164,15 +166,9 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
                 xMax = self.abutmentBox.getXMax()
               else:
                 trackSpacing = (self.vRoutingTrack_width + self.vpitch + self.metal3Width)//2
-                if firstIndex > len(self.vRoutingTrackXCenter[0]):
-                    xMin = self.abutmentBox.getXMin() - trackSpacing
-                else:
-                    xMin = self.vRoutingTrackXCenter[0][firstVRTId] - trackSpacing
-
-                if lastIndex > len(self.vRoutingTrackXCenter[-1]):
-                    xMax = self.abutmentBox.getXMax() + trackSpacing
-                else:
-                    xMax = self.vRoutingTrackXCenter[-1][lastVRTId] + trackSpacing
+                xMin, xMax = self._legacyRoutingXBounds(
+                    self.vRoutingTrackXCenter, self.abutmentBox.getXMin(),
+                    self.abutmentBox.getXMax(), trackSpacing)
 
             width       = xMax - xMin
             widthAdjust = width % (2*self.vpitch)
