@@ -1,7 +1,7 @@
 
 import sys
 import numpy
-from   math         import sqrt, ceil
+from   math         import sqrt, ceil, isclose, isfinite
 from   ..Hurricane  import *
 from   ..CRL        import *
 from   ..           import Constant
@@ -92,9 +92,14 @@ class CapacitorUnit():
 
 
 
+    def _sameCapValue(self, left, right):
+        if self._mimProfile():
+            return isclose(left, right, rel_tol=1e-9, abs_tol=1e-9)
+        return left == right
+
     def __initCapDim__( self, capacitance, capDim ):
         if capacitance != 0 and len(capDim.values()):
-          if self.__computeCapacitance__( capDim, self.capacitorType ) == capacitance :
+          if self._sameCapValue(self.__computeCapacitance__(capDim, self.capacitorType), capacitance):
             self.capDim = capDim
           else:
             raise Error( 1, [ 'CapacitorUnit.__initCapDim__(): Please check compatibility between capacitance value {0},'.format(capacitance)
@@ -139,6 +144,9 @@ class CapacitorUnit():
     #  \remark    The capacitor is square. Thus, length and width are equal.
 
     def __computeCapDim__( self, capacitance, capacitorType ) :
+        profile = self.rules.getMimLayout() if capacitorType == 'MIMCap' else None
+        if profile:
+            return self._computeProfileCapDim(capacitance, capacitorType, profile)
         trace( 101, ',+', '\tCapacitorUnit.__computeCapDim__()\n' )
 
         [a, b, c] = [     self.__setCapacitorPerUnit__( capacitorType )[0]
@@ -158,12 +166,45 @@ class CapacitorUnit():
         return { "width" : c1, "height" : c1 }
 
 
+    def _computeProfileCapDim(self, capacitance, capacitorType, profile):
+        trace( 101, ',+', '\tCapacitorUnit.__computeCapDim__()\n' )
+
+        area, perimeter = self.__setCapacitorPerUnit__(capacitorType)
+        delta = profile.delta()
+        if not all(isfinite(x) for x in (area, perimeter, delta, capacitance)) or area <= 0 or perimeter < 0 or capacitance < 0:
+            raise ValueError('Invalid capacitor model or requested capacitance')
+        if capacitance == 0:
+            return {"width": 0, "height": 0} # unspecified unit in CapacitorStack
+        # Stable positive root for effective square side (micrometres).
+        b = 4*perimeter
+        side = 2*capacitance / (b + sqrt(b*b + 4*area*capacitance)) - delta
+        if side <= 0:
+            raise ValueError('Requested capacitance gives a non-positive drawn side')
+        twoGrid = DbU.fromGrid(2.0)
+        # Work in physical units before conversion, avoiding a rounded DbU
+        # value just below the next grid point. A small tolerance removes
+        # binary roundoff when the exact solution is already on-grid.
+        c1 = ceil(side/toPhY(twoGrid) - 1e-10) * twoGrid
+        trace(101, '-')
+        return {"width": c1, "height": c1}
+
+
     def __computeCapacitance__( self, capDim, capacitorType ):
+        profile = self.rules.getMimLayout() if capacitorType == 'MIMCap' else None
+        if profile:
+            return self._computeProfileCapacitance(capDim, capacitorType, profile)
         [ areaCapacitorPerUnit, perimeterCapacitorPerUnit ] = self.__setCapacitorPerUnit__( capacitorType )
         areaCapacitance      =   toPhY(capDim["width"]) * toPhY(capDim["height"])  *areaCapacitorPerUnit
         perimeterCapacitance = ( toPhY(capDim["width"]) + toPhY(capDim["height"]) )*perimeterCapacitorPerUnit
         capacitance          =   areaCapacitance        + perimeterCapacitance
         return capacitance
+
+
+    def _computeProfileCapacitance(self, capDim, capacitorType, profile):
+        area, perimeter = self.__setCapacitorPerUnit__(capacitorType)
+        delta = profile.delta()
+        w, h = toPhY(capDim["width"]) + delta, toPhY(capDim["height"]) + delta
+        return area*w*h + 2*perimeter*(w+h)
 
 
     ## Checks if the computed capacitor dimensions exceed or are less than maximum and minimum limits, respectively, as specified in technology rules.
@@ -208,6 +249,17 @@ class CapacitorUnit():
                                 , DbU.getValueString(maxSide        )
                                 , capaName  ) )
 
+        profile = self._mimProfile()
+        if profile:
+            area = toPhY(capDim['width']) * toPhY(capDim['height'])
+            lo = profile.technology.getUnitRule('MIMMinArea').getDoubleValue()
+            hi = profile.technology.getUnitRule('MIMMaxArea').getDoubleValue()
+            if not (isfinite(lo) and isfinite(hi) and 0 <= lo <= hi):
+                raise ValueError('Invalid MIM area limits (um^2)')
+            if area < lo-1e-10:
+                errors.append('* MIM area {:.6g} um^2 below minimum {:.6g} um^2.'.format(area,lo))
+            if area > hi+1e-10:
+                errors.append('* MIM area {:.6g} um^2 above maximum {:.6g} um^2.'.format(area,hi))
         if errors:
           errors.insert( 0, 'CapacitorUnit.__isCapacitorUnitOK__():' )
           raise Error( 1, errors )
@@ -226,7 +278,55 @@ class CapacitorUnit():
     #  type.
     #  \remark   An exception is raised if the entered capacitor type is unknown.
 
+    def _mimProfile(self):
+        return self.rules.getMimLayout() if self.capacitorType == 'MIMCap' else None
+
+    @staticmethod
+    def _ceilGrid(value, multiple=1):
+        step = DbU.fromGrid(float(multiple))
+        return int(ceil(value/step - 1e-10)) * step
+
+    def _setMimRules(self, p):
+        L = p.length
+        self.minWidth_topPlate = L('minWidth','topPlateLayer')
+        self.minWidth_botRMetal = self.minWidth_topRMetal = L('minWidth','topPlateRLayer')
+        self.minWidth_topPlatecut = L('minWidth','topPlateCutLayer')
+        self.minWidth_botPlatecut = L('minWidth','bottomPlateCutLayer')
+        self.minWidth_routingTrackcut = L('minWidth','routingCutLayer')
+        self.minSpacingOnBotPlate_cut = L('minSpacing','bottomPlateCutLayer')
+        self.minSpacingOnTopPlate_cut = L('minSpacing','topPlateCutLayer')
+        self.minSpacing_routingTrackcut = L('minSpacing','routingCutLayer')
+        self.minSpacing_botPlateCut_topPlate = L('minSpacing','bottomPlateCutLayer','topPlateLayer')
+        self.minSpacing_access_topPlate = L('minSpacing','topPlateRLayer','topPlateLayer')
+        self.minSpacing_access = L('minSpacing','topPlateRLayer')
+        self.minSpacing_hRouting = L('minSpacing','routingTrackLayer')
+        self.minWidth_hRouting = L('minWidth','routingTrackLayer')
+        self.minSpacing_botPlate = max(self.minSpacing_access, self.minSpacing_hRouting,
+                                       L('minSpacing','topPlateLayer'))
+        self.minEnclo_botPlate_topPlate = L('minEnclosure','bottomPlateLayer','topPlateLayer')
+        self.minEnclo_botPlate_botPlateCut = L('minEnclosure','bottomPlateLayer','bottomPlateCutLayer')
+        self.minEnclo_topPlate_topPlateCut = L('minEnclosure','topPlateLayer','topPlateCutLayer')
+        self.minEnclo_topPlateRMetal_topPlateCut = L('minEnclosure','topPlateRLayer','topPlateCutLayer')
+        self.minEnclo_botPlateRMetal_botPlateCut = L('minEnclosure','topPlateRLayer','bottomPlateCutLayer')
+        self.minEnclo_routingTrackMetal_cut = max(L('minEnclosure','topPlateRLayer','routingCutLayer'),
+                                                  L('minEnclosure','routingTrackLayer','routingCutLayer'))
+        self.minheight_topPlatecut = self.minWidth_topPlatecut
+        # Dedicated local routing pitch: a digital routing gauge may have
+        # smaller tracks, or the opposite preferred directions.
+        self.metal2Width = self._ceilGrid(max(self.minWidth_hRouting,
+                                 self.minWidth_routingTrackcut + 2*self.minEnclo_routingTrackMetal_cut), 2)
+        self.metal3Width = self._ceilGrid(max(self.minWidth_botRMetal,
+                                 self.minWidth_routingTrackcut + 2*self.minEnclo_routingTrackMetal_cut), 2)
+        self.hpitch = self._ceilGrid(self.metal2Width + self.minSpacing_botPlate, 2)
+        self.vpitch = self._ceilGrid(self.metal3Width + self.minSpacing_access, 2)
+        self.METAL2Pitch, self.METAL3Pitch = self.hpitch, self.vpitch
+        self.isVH = AllianceFramework.get().getRoutingGauge().isVH()
+
     def setRules ( self ):
+        profile = self._mimProfile()
+        if profile:
+            self._setMimRules(profile)
+            return
         if self.capacitorType == 'MIMCap':
           self.minWidth_topPlate                   = CapacitorUnit.rules.minWidth_metcap
           self.minWidth_botRMetal                  = CapacitorUnit.rules.minWidth_metal3
@@ -308,6 +408,8 @@ class CapacitorUnit():
 
     def getMaximumCapWidth ( self ) :
 
+        if self._mimProfile():
+            return None # profile limits area rather than side
         if   self.capacitorType == 'MIMCap':
             maximumCapWidth = CapacitorUnit.rules.maxWidth_metcap
 
@@ -325,6 +427,8 @@ class CapacitorUnit():
 
     def getMinimumCapWidth ( self ) :
 
+        if self._mimProfile():
+            return self._mimProfile().length('minWidth','topPlateLayer')
         if   self.capacitorType == 'MIMCap':
             minimumCapWidth = CapacitorUnit.rules.minWidth_metcap
 
@@ -344,6 +448,9 @@ class CapacitorUnit():
 
     def getLayers( self ):
 
+        profile = self._mimProfile()
+        if profile:
+            return profile.layers.copy()
         technology               =   DataBase.getDB().getTechnology()
         layerDict                =   {}
 
@@ -366,6 +473,10 @@ class CapacitorUnit():
         else :
             raise Error( 1, 'getLayers() : Unsupported capacitor type : %s.' % self.capacitorType )
 
+        layerDict["topPlateCutLayer"] = layerDict["topBottomcutsLayer"]
+        layerDict["bottomPlateCutLayer"] = layerDict["topBottomcutsLayer"]
+        layerDict["routingTrackLayer"] = technology.getLayer("metal2")
+        layerDict["routingCutLayer"] = technology.getLayer("cut2" if self.capacitorType == "MIMCap" else "cut1")
         return layerDict
 
 
@@ -415,8 +526,8 @@ class CapacitorUnit():
 
         self.bottomPlateBox     = self.drawOnePlate( layerDict["bottomPlateLayer"  ] , b                        , self.bottomPlateBoxDict        )
         self.topPlateBox        = self.drawOnePlate( layerDict["topPlateLayer"     ] , t                        , self.topPlateBoxDict           )
-        self.drawBottomPlateCut                    ( layerDict["topBottomcutsLayer"] , b                                                         )
-        self.drawTopPlateCut                       ( layerDict["topBottomcutsLayer"] , t                                                         )
+        self.drawBottomPlateCut                    ( layerDict["bottomPlateCutLayer"] , b                                                         )
+        self.drawTopPlateCut                       ( layerDict["topPlateCutLayer"] , t                                                         )
         self.drawRoutingLayers                     ( layerDict["bottomPlateRLayer" ] , layerDict["topPlateRLayer"] , t                    , b )
 
         return
@@ -550,8 +661,85 @@ class CapacitorUnit():
 
 
 
-    def computeAbutmentBoxDimensions( self, capDim, vEnclosure_botPlate_abtBox = None, hEnclosure_botPlate_abtBox = None  ) :
+    def _mimGeometry(self, capDim, vMargin=None, hMargin=None):
+        """Traditional three vertical access stripes; independently sized cuts.
 
+        Compute everything from mask edges on the manufacturing grid.
+        Return the same geometric attributes as the legacy algorithm.
+        """
+        grid = DbU.fromGrid(1.0)
+        w, h = capDim['width'], capDim['height']
+        if w % (2*grid) or h % (2*grid):
+            raise ValueError('Configured MIM requires dimensions on the double grid')
+        tc, bc = self.minWidth_topPlatecut, self.minWidth_botPlatecut
+        ts, bs = self.minSpacingOnTopPlate_cut, self.minSpacingOnBotPlate_cut
+        if any(x <= 0 or x % grid for x in (tc,bc)) or any(x % grid for x in (ts,bs)):
+            raise ValueError('MIM cut widths and spacings must be on the physical grid')
+        # Number and centered first edge of the top via array.
+        def array(span, size, spacing, enclosure):
+            n = self.cutMaxNumber(span, size, spacing, enclosure)
+            used = n*size + (n-1)*spacing
+            start = ((span-used)//(2*grid))*grid
+            if start < enclosure or span-start-used < enclosure:
+                raise ValueError('MIM cut array cannot meet enclosure on grid')
+            return n, start, used
+        nx, tx, sx = array(w,tc,ts,self.minEnclo_topPlate_topPlateCut)
+        ny, ty, sy = array(h,tc,ts,self.minEnclo_topPlate_topPlateCut)
+        # Widen access stripes for their own cut enclosure, minimum metal
+        # width, and later routing transitions. This is separate from plate W.
+        topHalf = max(w//2-tx, tx+sx-w//2) + self.minEnclo_topPlateRMetal_topPlateCut
+        tw = self._ceilGrid(max(2*topHalf,self.minWidth_topRMetal,self.metal3Width),2)
+        bw = self._ceilGrid(max(bc+2*self.minEnclo_botPlateRMetal_botPlateCut,
+                                self.minWidth_botRMetal,self.metal3Width),2)
+        # Prevent a short to the top access stripe even if its width exceeds
+        # the MIM width. Also respect spacing of bottom access to the marker
+        # and of the two kinds of cut (may share a fabrication mask).
+        d = self._ceilGrid(max(bc/2 + self.minSpacing_botPlateCut_topPlate,
+                               bc/2 + max(ts,bs) - self.minEnclo_topPlate_topPlateCut,
+                               bw/2 + self.minSpacing_access_topPlate,
+                               bw/2 + tw/2 - w/2 + self.minSpacing_access))
+        ex = self._ceilGrid(max(self.minEnclo_botPlate_topPlate,
+                                d+bc/2+self.minEnclo_botPlate_botPlateCut,
+                                d+bw/2))
+        be = max(self.minEnclo_botPlate_botPlateCut,self.minEnclo_botPlateRMetal_botPlateCut)
+        ey = self._ceilGrid(max(self.minEnclo_botPlate_topPlate,
+                                (bc+2*be-h)/2,
+                                self.minEnclo_topPlateRMetal_topPlateCut-min(ty,h-ty-sy),
+                                (self.minWidth_botRMetal-h)/2))
+        bh = h+2*ey
+        nb, by, _ = array(bh,bc,bs,be)
+        self.setBottomPlateAbtBoxEnclosure(vMargin,hMargin)
+        mx = self._ceilGrid(self.hEnclosure_botPlate_abtBox)
+        my = self._ceilGrid(self.vEnclosure_botPlate_abtBox)
+        return dict(width=w+2*(ex+mx), height=h+2*(ey+my), ex=ex, ey=ey,
+                    mx=mx,my=my, tw=tw,bw=bw,d=d,nx=nx,ny=ny,tx=tx,ty=ty,
+                    nb=nb,by=by)
+
+    def _computeMimDimensions(self, capDim, vEnclosure, hEnclosure):
+        g = self._mimGeometry(capDim,vEnclosure,hEnclosure)
+        x,y = self.abutmentBoxDict["XMin"],self.abutmentBoxDict["YMin"]
+        self.abutmentBoxDict.update(width=g['width'],height=g['height'])
+        self.bottomPlateBoxDict = self.computeOnePlateBoxDimensions(self.abutmentBoxDict,g['my'],g['mx'])
+        self.topPlateBoxDict = self.computeOnePlateBoxDimensions(self.bottomPlateBoxDict,g['ey'],g['ex'])
+        tp,bp = self.topPlateBoxDict,self.bottomPlateBoxDict
+        xl,xr = tp['XMin']-g['d'],tp['XMin']+tp['width']+g['d']
+        yc = bp['YMin']+g['by']+self.minWidth_botPlatecut/2
+        self.cutLeftLineDict.update(XMin=xl,YMin=yc)
+        self.cutRightLineDict.update(XMin=xr,YMin=yc)
+        self.bottomCutLineNumber = g['nb']
+        self.cut2MatrixDict.update(XMin=tp['XMin']+g['tx']+self.minWidth_topPlatecut/2,
+                                   YMin=tp['YMin']+g['ty']+self.minWidth_topPlatecut/2)
+        self.topCutLineNumber.update(horizontal=g['nx'],vertical=g['ny'])
+        y0,y1 = bp['YMin'],bp['YMin']+bp['height']
+        self.topPlateRLayerDict = dict(XCenter=tp['XMin']+tp['width']//2,YMin=y0,YMax=y1,width=g['tw'])
+        self.bottomPlateRLayerDict = dict(left=dict(XMin=xl-g['bw']//2,XMax=xl+g['bw']//2),
+                                         right=dict(XMin=xr-g['bw']//2,XMax=xr+g['bw']//2),
+                                         YMin=y0,YMax=y1,width=g['bw'])
+
+    def computeAbutmentBoxDimensions( self, capDim, vEnclosure_botPlate_abtBox = None, hEnclosure_botPlate_abtBox = None  ) :
+        if self._mimProfile():
+            g = self._mimGeometry(capDim,vEnclosure_botPlate_abtBox,hEnclosure_botPlate_abtBox)
+            return {"width":g["width"],"height":g["height"]}
         self.setBottomPlateAbtBoxEnclosure(vEnclosure_botPlate_abtBox, hEnclosure_botPlate_abtBox)
         self.enclosure_botPlate_topPlate =   self.minEnclo_botPlate_botPlateCut + self.minWidth_topPlatecut + self.minSpacing_botPlateCut_topPlate
         abutmentBoxDimensions            =   {}
@@ -587,7 +775,9 @@ class CapacitorUnit():
 
 
     def computeDimensions( self, capDim, vEnclosure, hEnclosure ):
-
+        if self._mimProfile():
+            self._computeMimDimensions(capDim,vEnclosure,hEnclosure)
+            return
         abutmentBoxDimensions = self.computeAbutmentBoxDimensions(capDim, vEnclosure, hEnclosure )
         for key in abutmentBoxDimensions.keys():
             self.abutmentBoxDict[key] = abutmentBoxDimensions[key]
@@ -624,7 +814,7 @@ class CapacitorUnit():
                     , self.cutLeftLineDict ["XMin"]
                     , self.cutLeftLineDict ["YMin"]
                     , self.minWidth_botPlatecut
-                    , self.minheight_topPlatecut
+                    , self.minWidth_botPlatecut
                     , self.minSpacingOnBotPlate_cut
                     , self.bottomCutLineNumber
                     , 'vertical'
@@ -633,7 +823,7 @@ class CapacitorUnit():
                     , self.cutRightLineDict["XMin"]
                     , self.cutRightLineDict["YMin"]
                     , self.minWidth_botPlatecut
-                    , self.minheight_topPlatecut
+                    , self.minWidth_botPlatecut
                     , self.minSpacingOnBotPlate_cut
                     , self.bottomCutLineNumber , 'vertical'
                     )
@@ -706,6 +896,15 @@ class CapacitorUnit():
 
     def cutLine( self, net, layer, firstCutXCenter, firstCutYCenter, width_cut, height_cut, spacing_cut, cutNumber, direction ):
 
+        if self._mimProfile():
+            grid = DbU.fromGrid(1.0)
+            for i in range(cutNumber):
+                x = firstCutXCenter + (i*(width_cut+spacing_cut) if direction == 'horizontal' else 0)
+                y = firstCutYCenter + (i*(height_cut+spacing_cut) if direction == 'vertical' else 0)
+                x0 = int(round((x-width_cut/2)/grid))*grid
+                y0 = int(round((y-height_cut/2)/grid))*grid
+                segment = Pad.create(net,layer,Box(x0,y0,x0+width_cut,y0+height_cut))
+            return segment
         for i in range( cutNumber) :
             if direction == 'horizontal':
                 segment = Contact.create( net, layer

@@ -97,7 +97,15 @@ class CapacitorStack( CapacitorUnit ):
     def setRules( self ) :
 
         CapacitorUnit.setRules( self )
-
+        if self._mimProfile():
+            self.minWidth_vRoutingTrack = self.metal3Width
+            self.minSpacing_vRoutingTrack = self.minSpacing_access
+            self.minWidth_vRoutingTrackCut = self.minWidth_routingTrackcut
+            self.minSpacing_vRoutingTrackCut = self.minSpacing_routingTrackcut
+            self.minEnclosure_vRoutingTrackCut = self.minEnclo_routingTrackMetal_cut
+            self.minWidth_hRoutingLayer_topPlate_cut = self.minWidth_routingTrackcut
+            self.minEnclosure_hRoutingLayer_topPlate_cut = self.minEnclo_routingTrackMetal_cut
+            return
         self.minWidth_vRoutingTrack        = CapacitorStack.rules.minWidth_metal3
         self.minSpacing_vRoutingTrack      = CapacitorStack.rules.minSpacingWide1_metal3
         self.minWidth_vRoutingTrackCut     = CapacitorStack.rules.minWidth_cut2
@@ -161,7 +169,7 @@ class CapacitorStack( CapacitorUnit ):
     def __initGivenNonZeroUnitCap__( self, capacitance, unitCap ):
 
         if ( self.matrixDim["columns"]>1 or self.matrixDim["rows"]>1 ) : # jai donne les dim de la  matrice
-            if self.matrixDim["columns"]*self.matrixDim["rows"] == capacitance/unitCap :
+            if self._sameCapValue(self.matrixDim["columns"]*self.matrixDim["rows"], capacitance/unitCap):
                 self.__initMatrixMode__( capacitance, unitCap )
 
             else : raise Error( 1, '__init__() : Matrix dimensions and unit capacitance are not compatible : "capacitance %d divides by unit capacitance %s != columns %d * rows %d ".' %( capacitance, unitCap, self.matrixDim["columns"], self.matrixDim["rows"] ) )
@@ -187,7 +195,7 @@ class CapacitorStack( CapacitorUnit ):
 
             unitCapList = self.computeUnitCap(capacitance)
 
-            if len( list(numpy.unique(unitCapList)) ) == 1 :
+            if (all(self._sameCapValue(x, unitCapList[0]) for x in unitCapList) if self._mimProfile() else len(list(numpy.unique(unitCapList))) == 1):
 
                 unitCapDim = self.__computeCapDim__( unitCapList[0], self.capacitorType )
 
@@ -251,7 +259,7 @@ class CapacitorStack( CapacitorUnit ):
         for k in range(0, self.capacitorsNumber):
             #print('self.capacitorIdOccurence( k )',self.capacitorIdOccurence( k ))
             factor = capacitance[k]/unitCap
-            if factor != self.capacitorIdOccurence( k ) : state = False
+            if not self._sameCapValue(factor, self.capacitorIdOccurence(k)): state = False
 
         return state
 

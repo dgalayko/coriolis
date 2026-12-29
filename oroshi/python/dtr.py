@@ -199,6 +199,23 @@ class Rules ( object ):
             raise ValueError("Missing explicit implant layer: {}".format(stdName))
         return layer
 
+    def getMimLayout ( self ):
+        """Opt-in role map for a MIM with two lateral bottom contacts.
+
+        Version 1 uses the bottom plate metal for horizontal routing and a
+        common access metal for vertical routing. Legacy MIM/PIP layouts
+        remain available when the policy is absent (or zero).
+        """
+        if not self.dtr.hasUnitRule('MIMLayoutProfile'):
+            return None
+        version = self.dtr.getUnitRule('MIMLayoutProfile').getDoubleValue()
+        if version == 0.0:
+            return None
+        if version != 1.0:
+            raise ValueError('Unsupported MIMLayoutProfile: {}'.format(version))
+        return MimLayoutRules(self.dtr)
+
+
     def attrTranslate ( self, attribute ):
         """
         Translate a rule complete name, given in ``attribute``, using the *generic*
@@ -261,3 +278,49 @@ class Rules ( object ):
             self.__dict__[attribute] = value
         
         return
+
+
+class MimLayoutRules:
+    """PDK-supplied layer roles and physical rules, without process names.
+
+    All length values returned here are DbU. The optional electrical delta
+    is in micrometres; area limits are in square micrometres. Enclosures/spacings
+    are conservatively reduced to the larger directional value.
+    """
+    aliases = {
+        'topPlateLayer':    'mimTopPlate',
+        'bottomPlateLayer': 'mimBottomPlate',
+        'topPlateRLayer':   'mimAccessMetal',
+        'topPlateCutLayer': 'mimTopCut',
+        'bottomPlateCutLayer': 'mimBottomCut',
+        'routingCutLayer':  'mimRoutingCut',
+    }
+
+    def __init__(self, technology):
+        self.technology = technology
+        self.layers = {}
+        for role, alias in self.aliases.items():
+            layer = technology.getLayer(alias)
+            if layer is None:
+                raise ValueError('Missing MIM layer role: {}'.format(alias))
+            self.layers[role] = layer
+        self.layers['bottomPlateRLayer'] = self.layers['topPlateRLayer']
+        self.layers['routingTrackLayer'] = self.layers['bottomPlateLayer']
+        if len({self.layers[r].getName() for r in
+                ('topPlateLayer','bottomPlateLayer','topPlateRLayer')}) != 3:
+            raise ValueError('MIM plates and access metal must be distinct')
+
+    def length(self, name, *roles):
+        names = [self.layers[r].getName() for r in roles]
+        rule = self.technology.getPhysicalRule(name, *names)
+        if not rule.isDbU():
+            raise ValueError('Expected dimensional MIM rule {} {}'.format(name, names))
+        value = max(rule.getValue(0, True), rule.getValue(0, False))
+        if value < 0:
+            raise ValueError('Negative MIM rule {} {}'.format(name, names))
+        return value
+
+    def delta(self):
+        if not self.technology.hasUnitRule('MIMDimensionDelta'):
+            return 0.0
+        return self.technology.getUnitRule('MIMDimensionDelta').getDoubleValue()

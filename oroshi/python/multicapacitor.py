@@ -115,6 +115,8 @@ def layout ( device, bbMode ):
         if device.isPIP(): typeArg = 'PIPCap'
         if device.isMIM(): typeArg = 'MIMCap'
         if device.isMOM(): typeArg = 'MOMCap'
+        if typeArg == 'MIMCap' and getRules().getMimLayout() and dummyArg:
+            raise ValueError('MIMLayoutProfile 1: dummy-ring routing is not yet validated')
         
         if len(capaValuesArg) == 1:
          # One capa, multiple units.

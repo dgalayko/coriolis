@@ -153,20 +153,26 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
             firstIndex = int(firstVRTId[1])
             lastIndex  = int( lastVRTId[1])
             print( lastVRTId )
-            if self.dummyRing:
-              xMin = self.abutmentBox.getXMin()
-              xMax = self.abutmentBox.getXMax()
+            if self._mimProfile() and not self.dummyRing:
+              centers = [x for tracks in self.vRoutingTrackXCenter for x in tracks.values() if x is not None]
+              margin = self._ceilGrid(self.vRoutingTrack_width//2 + self.minSpacing_access)
+              xMin = min(self.abutmentBox.getXMin(),min(centers)-margin)
+              xMax = max(self.abutmentBox.getXMax(),max(centers)+margin)
             else:
-              trackSpacing = (self.vRoutingTrack_width + self.vpitch + self.metal3Width)/2
-              if firstIndex > len(self.vRoutingTrackXCenter[0]):
-                  xMin = self.abutmentBox.getXMin() - trackSpacing
+              if self.dummyRing:
+                xMin = self.abutmentBox.getXMin()
+                xMax = self.abutmentBox.getXMax()
               else:
-                  xMin = self.vRoutingTrackXCenter[0][firstVRTId] - trackSpacing
+                trackSpacing = (self.vRoutingTrack_width + self.vpitch + self.metal3Width)//2
+                if firstIndex > len(self.vRoutingTrackXCenter[0]):
+                    xMin = self.abutmentBox.getXMin() - trackSpacing
+                else:
+                    xMin = self.vRoutingTrackXCenter[0][firstVRTId] - trackSpacing
 
-              if lastIndex > len(self.vRoutingTrackXCenter[-1]):
-                  xMax = self.abutmentBox.getXMax() + trackSpacing
-              else:
-                  xMax = self.vRoutingTrackXCenter[-1][lastVRTId] + trackSpacing
+                if lastIndex > len(self.vRoutingTrackXCenter[-1]):
+                    xMax = self.abutmentBox.getXMax() + trackSpacing
+                else:
+                    xMax = self.vRoutingTrackXCenter[-1][lastVRTId] + trackSpacing
 
             width       = xMax - xMin
             widthAdjust = width % (2*self.vpitch)
@@ -305,7 +311,15 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
     def setRules ( self ):
 
         VerticalRoutingTracks.setRules( self )
-
+        if self._mimProfile():
+            self.minSpacing_hRoutingLayer = self.minSpacing_hRouting
+            self.minSpacing_hRoutingTrackCut = self.minSpacing_routingTrackcut
+            self.minSpacing_vRoutingTrackCut = self.minSpacing_routingTrackcut
+            self.minSpacing_hRoutingLayer_vRoutingTrack_cut = self.minSpacing_routingTrackcut
+            self.minWidth_hRoutingLayer_topPlate_cut = self.minWidth_routingTrackcut
+            self.minSpacing_hRoutingLayer_topPlate_cut = self.minSpacing_routingTrackcut
+            self.minEnclosure_hRoutingLayer_topPlate_cut = self.minEnclo_routingTrackMetal_cut
+            return
         self.minSpacing_hRoutingLayer                   = RoutMatchedCapacitor.rules.minSpacing_metbot
         self.minSpacing_hRoutingTrackCut                = RoutMatchedCapacitor.rules.minSpacing_cut2
         self.minSpacing_vRoutingTrackCut                = RoutMatchedCapacitor.rules.minSpacing_cut2
@@ -330,6 +344,15 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
 
         layersDict = {}
 
+        if self._mimProfile():
+            layers = CapacitorUnit.getLayers(self)
+            return dict(hRoutingTracks=layers["routingTrackLayer"],
+                        xPlateHRLayer=layers["routingTrackLayer"],
+                        xPlateRLayer=layers["topPlateRLayer"],
+                        cut_hRoutingTracks_vRoutingTracks=layers["routingCutLayer"],
+                        cut_hRoutingLayer_vRoutingTracks=layers["routingCutLayer"],
+                        cut_hRoutingLayer_topPlate=layers["routingCutLayer"],
+                        xPlateVRLayer_dummyRing=layers["topPlateRLayer"])
         layersDict["hRoutingTracks"                   ]  =  DataBase.getDB().getTechnology().getLayer("metal2" )
         layersDict["xPlateHRLayer"                    ]  =  DataBase.getDB().getTechnology().getLayer("metal2" )
         layersDict["xPlateRLayer"                     ]  =  CapacitorUnit.getLayers( self )["bottomPlateRLayer"]
@@ -361,8 +384,8 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
         self.maximumPosition           =  self.vRTInstance.maximumPosition #abutmentBoxYMax + self.__setStretching__()
         self.vRoutingTrackDict         =  self.vRTInstance.vRoutingTrackDict #self.minimumPosition - 4*self.hRoutingTrack_width - 4*self.minSpacing_hRoutingTrack
 
-        translation1                   = self.vRoutingTrack_width/2 + self.vRoutingTrack_spacing
-        translation2                   = translation1 + self.vRoutingTrack_width/2
+        translation1                   = self.vRoutingTrack_width//2 + self.vRoutingTrack_spacing
+        translation2                   = translation1 + self.vRoutingTrack_width//2
 
         self.vRoutingTrackXCenter      = self.vRTInstance.vRoutingTrackXCenter #getvRoutingTrackXCenter()
        #print("vRoutingTrackXCenter",self.vRoutingTrackXCenter)
@@ -387,7 +410,7 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
         abutmentBoxXMin                 = self.capacitorInstance.computeAbutmentBoxDimensions( self.abutmentBox_spacing )["XMin"]
         abutmentBoxXMax                 = abutmentBoxXMin + self.capacitorInstance.computeAbutmentBoxDimensions( self.abutmentBox_spacing )["width" ]
 
-        bondingBoxDimensions["XMin"   ] = self.vRoutingTrackXCenter[0]["t0"] - self.vRoutingTrack_width/2
+        bondingBoxDimensions["XMin"   ] = self.vRoutingTrackXCenter[0]["t0"] - self.vRoutingTrack_width//2
 
         if self.capacitorsNumber % 2 == 0 :
             factor                      = self.capacitorsNumber
@@ -458,19 +481,19 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
             if shortCircuitLists[i][0] == 0 :
                 self.hRoutingLayerYCenter["bottomPlate"].append( [self.capacitor[i][0].getBottomPlateRightCutYMax ()] )
             else :
-                bottomPlateYCenter0                   = [(self.capacitor[i][0].getBottomPlateRightCutYMax () + self.capacitor[i][0].getBottomPlateRightCutYMin() ) /2 ]
+                bottomPlateYCenter0                   = [(self.capacitor[i][0].getBottomPlateRightCutYMax () + self.capacitor[i][0].getBottomPlateRightCutYMin() ) //2 ]
                 self.hRoutingLayerYCenter["bottomPlate"].append(bottomPlateYCenter0)
 
-            topPlateYCenter                           = self.__setStretchingDySourceDyTarget__( self.capacitor[i][0], self.topPlateStretching )[1] + self.hRoutingLayer_width/2
+            topPlateYCenter                           = self.__setStretchingDySourceDyTarget__( self.capacitor[i][0], self.topPlateStretching )[1] + self.hRoutingLayer_width//2
             self.hRoutingLayerYCenter["topPlate"   ].append( [topPlateYCenter ] )
 
             for j in range( 1,self.matrixDim["columns"] ):
-                topPlateYCenter                       = self.__setStretchingDySourceDyTarget__( self.capacitor[i][j], self.topPlateStretching )[1] + self.hRoutingLayer_width/2
+                topPlateYCenter                       = self.__setStretchingDySourceDyTarget__( self.capacitor[i][j], self.topPlateStretching )[1] + self.hRoutingLayer_width//2
                 if shortCircuitLists[i][j] == 0 :
                     self.hRoutingLayerYCenter["bottomPlate"][i].append( self.capacitor[i][j].getBottomPlateRightCutYMax () )
                     self.hRoutingLayerYCenter["topPlate"   ][i].append( topPlateYCenter )
                 else :
-                   bottomPlateYCenter                 = (self.capacitor[i][j].getBottomPlateRightCutYMax() + self.capacitor[i][j].getBottomPlateRightCutYMin()) /2
+                   bottomPlateYCenter                 = (self.capacitor[i][j].getBottomPlateRightCutYMax() + self.capacitor[i][j].getBottomPlateRightCutYMin()) //2
                    topPlateYCenter2                   = topPlateYCenter + self.minSpacing_hRoutingLayer + self.hRoutingLayer_width
                    self.hRoutingLayerYCenter["bottomPlate"][i].append(bottomPlateYCenter)
                    self.hRoutingLayerYCenter["topPlate"   ][i].append(topPlateYCenter2)
@@ -481,10 +504,10 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
     def computeLayoutDimensionsInbbMode( self ):
 
         bondingBoxDict            = {}
-        bondingBoxDict["YMin"   ] =  self.hRoutingtrackYCenter["bottomTracks"]["botB"] - self.hRoutingTrack_width/2
-        bondingBoxDict["XMin"   ] =  self.vRoutingTrackXCenter[0 ][0]                  - self.vRoutingTrack_width/2
-        bondingBoxDict["height" ] =  self.hRoutingtrackYCenter["topTracks"   ]["botB"] + self.hRoutingTrack_width/2 - bondingBoxDict["YMin"]
-        bondingBoxDict["width"  ] =  self.vRoutingTrackXCenter[-1][1]                  + self.vRoutingTrack_width/2 - bondingBoxDict["XMin"]
+        bondingBoxDict["YMin"   ] =  self.hRoutingtrackYCenter["bottomTracks"]["botB"] - self.hRoutingTrack_width//2
+        bondingBoxDict["XMin"   ] =  self.vRoutingTrackXCenter[0 ][0]                  - self.vRoutingTrack_width//2
+        bondingBoxDict["height" ] =  self.hRoutingtrackYCenter["topTracks"   ]["botB"] + self.hRoutingTrack_width//2 - bondingBoxDict["YMin"]
+        bondingBoxDict["width"  ] =  self.vRoutingTrackXCenter[-1][1]                  + self.vRoutingTrack_width//2 - bondingBoxDict["XMin"]
 
         self.bondingBox           = Box( bondingBoxDict["XMin"], bondingBoxDict["YMin"], bondingBoxDict["XMin"] + bondingBoxDict["width"], bondingBoxDict["YMin"] + bondingBoxDict["height"] )
 
@@ -561,7 +584,7 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
     def drawCuts( self, layer_hRTrack_hRLayer, layer_tracksCut, layer_topPlateCut ):
 
         cutNumber                   =  CapacitorUnit.cutMaxNumber( self, self.vRoutingTrack_width, self.minWidth_vRoutingTrackCut, self.minSpacing_vRoutingTrackCut , self.minEnclosure_vRoutingTrackCut  )
-        enclosure_hRoutingTrack_cut = (self.vRoutingTrack_width - cutNumber*self.minWidth_hRoutingTrackCut - (cutNumber - 1)*self.minSpacing_hRoutingTrackCut)/2
+        enclosure_hRoutingTrack_cut = (self.vRoutingTrack_width - cutNumber*self.minWidth_hRoutingTrackCut - (cutNumber - 1)*self.minSpacing_hRoutingTrackCut)//2
 
         self.drawCuts_vRoutingTrack_HRLayer       ( layer_hRTrack_hRLayer, cutNumber, enclosure_hRoutingTrack_cut )
         self.drawCuts_vRoutingTrack_hRoutingTrack ( layer_tracksCut      , cutNumber, enclosure_hRoutingTrack_cut )
@@ -592,8 +615,8 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
                 vRoutingTrackXCenter["topPlate"   ]     =  self.vRoutingTrackXCenter[index1][topPlateLabel + str( self.matchingScheme[i][j] )]
                 vRoutingTrackXCenter["bottomPlate"]     =  self.vRoutingTrackXCenter[index1][bottomPlateLabel + str( self.matchingScheme[i][j] )]
 
-                cutXMin["topPlate"   ]                  =  vRoutingTrackXCenter["topPlate"   ] - self.vRoutingTrack_width/2 + enclosure_cut + self.minWidth_hRoutingTrackCut/2
-                cutXMin["bottomPlate"]                  =  vRoutingTrackXCenter["bottomPlate"] - self.vRoutingTrack_width/2 + enclosure_cut + self.minWidth_hRoutingTrackCut/2
+                cutXMin["topPlate"   ]                  =  vRoutingTrackXCenter["topPlate"   ] - self.vRoutingTrack_width//2 + enclosure_cut + self.minWidth_hRoutingTrackCut//2
+                cutXMin["bottomPlate"]                  =  vRoutingTrackXCenter["bottomPlate"] - self.vRoutingTrack_width//2 + enclosure_cut + self.minWidth_hRoutingTrackCut//2
                 [ t , b ]        = [ self.nets[self.matchingScheme[i][j]][0] , self.nets[self.matchingScheme[i][j]][1] ]
 
                 self.drawOneCut_vRoutingTrack_HRLayer( t, cutLayer, cutXMin["topPlate"   ],  self.hRoutingLayerYCenter["topPlate"   ][i][j], cutNumber )
@@ -621,7 +644,7 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
                 if self.vRoutingTrackXCenter[i][k] != None :
                     for l in range(0, 2) :
                         net     = self.nets[ int(k[1]) ][0] if k[0] == 't' else self.nets[ int(k[1]) ][1]
-                        cutXMin = self.vRoutingTrackXCenter[i][k] - self.vRoutingTrack_width/2 + enclosure_cut + self.minWidth_hRoutingTrackCut/2
+                        cutXMin = self.vRoutingTrackXCenter[i][k] - self.vRoutingTrack_width//2 + enclosure_cut + self.minWidth_hRoutingTrackCut//2
                         CapacitorUnit.cutLine(self,net,cutLayer,cutXMin,self.hRoutingtrackYCenter[keysList[l]][k],self.minWidth_hRoutingTrackCut,self.minWidth_hRoutingTrackCut,self.minSpacing_hRoutingTrackCut,cutNumber,'horizontal')
 
         return
@@ -633,13 +656,13 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
 
         layer_width                 = self.capacitor[0][0].getTopPlateRLayerWidth()
         cutNumber                   = CapacitorUnit.cutMaxNumber( self, layer_width , self.minWidth_hRoutingLayer_topPlate_cut, self.minSpacing_hRoutingLayer_topPlate_cut , self.minEnclosure_hRoutingLayer_topPlate_cut  )
-        enclosure_hRoutingTrack_cut = (layer_width - cutNumber*self.minWidth_hRoutingLayer_topPlate_cut - (cutNumber - 1)*self.minSpacing_hRoutingLayer_topPlate_cut)/2
+        enclosure_hRoutingTrack_cut = (layer_width - cutNumber*self.minWidth_hRoutingLayer_topPlate_cut - (cutNumber - 1)*self.minSpacing_hRoutingLayer_topPlate_cut)//2
 
         for i in range(0, self.matrixDim["rows"] ):
             for j in range(0, self.matrixDim["columns"] ):
 
                 tNet  = self.nets[self.matchingScheme[i][j]][0]
-                cutXMin      = self.capacitor[i][j].getTopPlateRLayerXMin() + enclosure_hRoutingTrack_cut + self.minWidth_hRoutingLayer_topPlate_cut/2
+                cutXMin      = self.capacitor[i][j].getTopPlateRLayerXMin() + enclosure_hRoutingTrack_cut + self.minWidth_hRoutingLayer_topPlate_cut//2
                 CapacitorUnit.cutLine( self, tNet, cutLayer, cutXMin , self.hRoutingLayerYCenter["topPlate"][i][j] , self.minWidth_hRoutingLayer_topPlate_cut, self.minWidth_hRoutingLayer_topPlate_cut, self.minSpacing_hRoutingLayer_topPlate_cut, cutNumber, 'horizontal' )
 
         return
@@ -661,7 +684,7 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
         topPlateCutNumber          =  CapacitorUnit.cutMaxNumber( self, topPlateLayer_width   , self.minWidth_vRoutingTrackCut, self.minSpacing_vRoutingTrackCut , self.minEnclosure_vRoutingTrackCut  )
         bottomPlateCutNumber       =  CapacitorUnit.cutMaxNumber( self, bottomPlateLayer_width, self.minWidth_vRoutingTrackCut, self.minSpacing_vRoutingTrackCut , self.minEnclosure_vRoutingTrackCut  )
 
-        topPlateCutEnclosure       = (topPlateLayer_width    - topPlateCutNumber   *self.minWidth_vRoutingTrackCut - (topPlateCutNumber    - 1)*self.minSpacing_vRoutingTrackCut)/2
+        topPlateCutEnclosure       = (topPlateLayer_width    - topPlateCutNumber   *self.minWidth_vRoutingTrackCut - (topPlateCutNumber    - 1)*self.minSpacing_vRoutingTrackCut)//2
 #        bottomPlateCutEnclosure    = (bottomPlateLayer_width - bottomPlateCutNumber*self.minWidth_vRoutingTrackCut - (bottomPlateCutNumber - 1)*self.minSpacing_vRoutingTrackCut)/2
 
         netsDistribution           = self.__setPlatesIds__()
@@ -669,9 +692,9 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
        #print("netsDistribution2",netsDistribution)
        #print("self.hRoutingtrackYCenter",self.hRoutingtrackYCenter)
         for j in range(0,len(dummyRingElement)):
-            topPlateCutXCenter         = dummyRingElement[j].getTopPlateRLayerXMin     () + topPlateCutEnclosure    + self.minWidth_vRoutingTrackCut/2
-            bottomPlateLeftCutXCenter  = dummyRingElement[j].getBottomPlateLeftCutXMin() #dummyRingElement[j].getBotPlateLeftRLayerXMin () + bottomPlateCutEnclosure + self.minWidth_vRoutingTrackCut/2
-            bottomPlateRightCutXCenter = dummyRingElement[j].getBottomPlateRightCutXMin() #dummyRingElement[j].getBotPlateRightRLayerXMin() + bottomPlateCutEnclosure + self.minWidth_vRoutingTrackCut/2f
+            topPlateCutXCenter         = dummyRingElement[j].getTopPlateRLayerXMin     () + topPlateCutEnclosure    + self.minWidth_vRoutingTrackCut//2
+            bottomPlateLeftCutXCenter  = dummyRingElement[j].getBottomPlateLeftCutXMin() #dummyRingElement[j].getBotPlateLeftRLayerXMin () + bottomPlateCutEnclosure + self.minWidth_vRoutingTrackCut//2
+            bottomPlateRightCutXCenter = dummyRingElement[j].getBottomPlateRightCutXMin() #dummyRingElement[j].getBotPlateRightRLayerXMin() + bottomPlateCutEnclosure + self.minWidth_vRoutingTrackCut//2f
 
             CapacitorUnit.cutLine( self, dummyNet, cutLayer, topPlateCutXCenter        , self.hRoutingtrackYCenter[key][netsDistribution[-1]] , self.minWidth_vRoutingTrackCut,self.minWidth_vRoutingTrackCut,self.minSpacing_vRoutingTrackCut,topPlateCutNumber,'horizontal')
             CapacitorUnit.cutLine( self, dummyNet, cutLayer, bottomPlateLeftCutXCenter , self.hRoutingtrackYCenter[key][netsDistribution[-1]] , self.minWidth_vRoutingTrackCut,self.minWidth_vRoutingTrackCut,self.minSpacing_vRoutingTrackCut,bottomPlateCutNumber,'horizontal')
@@ -740,7 +763,7 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
             dxDict = { "bottomPlate": {}, "topPlate": {} }
 
             if ( j % 2 == 0 ):
-                leftVRTIds   = self.capacitorIds[0                       :self.capacitorsNumber//2] if (self.capacitorsNumber % 2 == 0)          else self.capacitorIds[0                              : int(self.capacitorsNumber/2+1)]
+                leftVRTIds   = self.capacitorIds[0                       :self.capacitorsNumber//2] if (self.capacitorsNumber % 2 == 0)          else self.capacitorIds[0                              : int(self.capacitorsNumber//2+1)]
                 rightVRTIds  = self.capacitorIds[self.capacitorsNumber//2 : self.capacitorsNumber  ] if (self.capacitorsNumber % 2 == 0)          else self.capacitorIds[int(self.capacitorsNumber//2+1) : self.capacitorsNumber         ]
 
             else:
@@ -801,7 +824,7 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
 
         else : raise Error(1,'__findHRLDyTrarget__() : Plate label must be "t" for top plate and "b" for bottom plate. The given label is : %s.' %plateLabel)
 
-        return self.vRoutingTrackXCenter[index1][index2] - doLeft*self.vRoutingTrack_width/2 + doRight*self.vRoutingTrack_width/2
+        return self.vRoutingTrackXCenter[index1][index2] - doLeft*self.vRoutingTrack_width//2 + doRight*self.vRoutingTrack_width//2
 
 
 

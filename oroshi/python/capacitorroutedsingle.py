@@ -125,11 +125,13 @@ class RouteCapacitorSingle ( CapacitorUnit ):
           bondingBox = self.computeLayoutDimensionsInbbMode()
 
         if not bbMode:
-          routingTracksLayer = DataBase.getDB().getTechnology().getLayer("metal2")
+          routingTracksLayer = self.getLayers()["routingTrackLayer"]
           bottomPlateRLayer  = CapacitorUnit.getLayers( self )["bottomPlateRLayer"]
           topPlateRLayer     = bottomPlateRLayer
 
-          if self.capacitorType == 'MIMCap':
+          if self._mimProfile():
+            topbottomCutLayer = self.getLayers()["routingCutLayer"]
+          elif self.capacitorType == 'MIMCap':
             topbottomCutLayer = DataBase.getDB().getTechnology().getLayer("cut2")
           elif self.capacitorType == 'PIPCap':
             topbottomCutLayer = DataBase.getDB().getTechnology().getLayer("cut1")
@@ -170,6 +172,10 @@ class RouteCapacitorSingle ( CapacitorUnit ):
 
     def setRules ( self ):
         CapacitorUnit.setRules( self )
+        if self._mimProfile():
+            self.minSpacing_routingTrackMetal = self.minSpacing_hRouting
+            self.minHeight_routingTrackcut = self.minWidth_routingTrackcut
+            return
         self.minSpacing_routingTrackMetal = RouteCapacitorSingle.rules.minSpacing_metal2
 
         if self.capacitorType == 'MIMCap' :
@@ -251,7 +257,7 @@ class RouteCapacitorSingle ( CapacitorUnit ):
 
         self.computeRLayersDimensions( bbMode )
 
-        routingTracksLayer = DataBase.getDB().getTechnology().getLayer("metal2")
+        routingTracksLayer = self.getLayers()["routingTrackLayer"]
         bottomPlateRLayer  = CapacitorUnit.getLayers( self )["bottomPlateRLayer"]
         topPlateRLayer     = bottomPlateRLayer
 
@@ -293,6 +299,8 @@ class RouteCapacitorSingle ( CapacitorUnit ):
     def computeRLayersDimensions ( self, bbMode ):
         self.routingTrack_width = 2 * self.minEnclo_routingTrackMetal_cut \
                                 + self.minWidth_routingTrackcut
+        if self._mimProfile():
+            self.routingTrack_width = self.metal2Width
 
         if not bbMode :
           self.xPlateRLayer_width["top"] = self.capacitor.getTopPlateRLayerWidth() if self.capacitorInstance.__isUnitCap__() else self.capacitor[0][0].getTopPlateRLayerWidth()
@@ -625,9 +633,12 @@ class RouteCapacitorSingle ( CapacitorUnit ):
             enclosure_RLayer_cut = ( self.xPlateRLayer_width["bottomBorders"] - borderscutsNumber*self.minWidth_routingTrackcut - ( borderscutsNumber - 1 )*self.minSpacing_routingTrackcut ) // 2
 
             for i in range( 0,2):
-                CapacitorUnit.cutLine( self, net, layer, self.xPlateRLayerXCenter["bottomBorders"][i], cutsYCenter, self.minWidth_routingTrackcut, self.minHeight_routingTrackcut, self.minSpacing_routingTrackcut, borderscutsNumber , 'horizontal' )
+                first = self.xPlateRLayerXCenter["bottomBorders"][i]
+                if self._mimProfile():
+                    first += -self.xPlateRLayer_width["bottomBorders"]//2 + enclosure_RLayer_cut + self.minWidth_routingTrackcut//2
+                CapacitorUnit.cutLine( self, net, layer, first, cutsYCenter, self.minWidth_routingTrackcut, self.minHeight_routingTrackcut, self.minSpacing_routingTrackcut, borderscutsNumber , 'horizontal' )
                 if self.dummyMode == True and self.connectToTopAndBottomTracks() :
-                    CapacitorUnit.cutLine( self, net, layer, self.xPlateRLayerXCenter["bottomBorders"][i], self.routingTrackYCenter["bottom"]["upper"], self.minWidth_routingTrackcut, self.minHeight_routingTrackcut, self.minSpacing_routingTrackcut, borderscutsNumber , 'horizontal' )
+                    CapacitorUnit.cutLine( self, net, layer, first, self.routingTrackYCenter["bottom"]["upper"], self.minWidth_routingTrackcut, self.minHeight_routingTrackcut, self.minSpacing_routingTrackcut, borderscutsNumber , 'horizontal' )
         return
 
 
