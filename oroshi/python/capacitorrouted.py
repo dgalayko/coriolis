@@ -531,8 +531,8 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
 
         for i in self.hRoutingtrackYCenter.keys():
           for j in self.hRoutingtrackYCenter[i].keys():
-            if   j[0] == 't' : net = self.nets[ int(j[1]) ][ 0 ]
-            elif j[0] == 'b' : net = self.nets[ int(j[1]) ][ 1 ]
+            if   j[0] == 't' : net = self.nets[ int(j[1:]) ][ 0 ]
+            elif j[0] == 'b' : net = self.nets[ int(j[1:]) ][ 1 ]
             else:              net = self.nets[ -1        ][ 1 ]
 
             horizontal = Horizontal.create( net
@@ -639,7 +639,7 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
             for k in self.vRoutingTrackXCenter[i]:
                 if self.vRoutingTrackXCenter[i][k] != None :
                     for l in range(0, 2) :
-                        net     = self.nets[ int(k[1]) ][0] if k[0] == 't' else self.nets[ int(k[1]) ][1]
+                        net     = self.nets[ int(k[1:]) ][0] if k[0] == 't' else self.nets[ int(k[1:]) ][1]
                         cutXMin = self.vRoutingTrackXCenter[i][k] - self.vRoutingTrack_width//2 + enclosure_cut + self.minWidth_hRoutingTrackCut//2
                         CapacitorUnit.cutLine(self,net,cutLayer,cutXMin,self.hRoutingtrackYCenter[keysList[l]][k],self.minWidth_hRoutingTrackCut,self.minWidth_hRoutingTrackCut,self.minSpacing_hRoutingTrackCut,cutNumber,'horizontal')
 

@@ -128,21 +128,18 @@ class VerticalRoutingTracks ( CapacitorStack ):
     #  have and inversely for odd columns numbers. 
 
     def drawVRoutingTracks ( self, vRoutingTracksLayer ) :
-        netsDistribution = self.__setNetsDistribution__()
-        k = 0
         for j in range( 0, self.matrixDim["columns"] + 1 ):
           for key in self.vRoutingTrackXCenter[j]:
             if self.vRoutingTrackXCenter[j][key] is not None:
-              net = netsDistribution[j][k]
-              if self._mimProfile():
-                net = self.nets[int(key[1:])][0 if key[0]=='t' else 1]
+              # The key identifies the net even when other tracks in this
+              # channel were eliminated or when it contains several pairs.
+              net = self.nets[int(key[1:])][0 if key[0]=='t' else 1]
               Vertical.create( net
                              , vRoutingTracksLayer
                              , int(self.vRoutingTrackXCenter[j][key])
                              , int(self.vRoutingTrack_width)
                              , int(self.getVTrackYMin())
                              , int(self.getVTrackYMax() ))
-              k = k + 1 if k < len(key)-1 else 0
         return
 
 
