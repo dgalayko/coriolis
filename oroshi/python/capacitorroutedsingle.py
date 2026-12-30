@@ -301,6 +301,13 @@ class RouteCapacitorSingle ( CapacitorUnit ):
                                 + self.minWidth_routingTrackcut
         if self._mimProfile():
             self.routingTrack_width = self.metal2Width
+        elif self.capacitorType == 'MIMCap':
+            # The vertical access enclosure and the horizontal landing
+            # enclosure need not be equal. Do not change the cut count on
+            # the vertical stripe when increasing the horizontal width.
+            self.routingTrack_width = max(self.routingTrack_width,
+                self._ceilGrid(self.minHeight_routingTrackcut
+                    + 2*self.rules.minEnclosure_metal2_cut2, 2))
 
         if not bbMode :
           self.xPlateRLayer_width["top"] = self.capacitor.getTopPlateRLayerWidth() if self.capacitorInstance.__isUnitCap__() else self.capacitor[0][0].getTopPlateRLayerWidth()
