@@ -353,10 +353,12 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
             return dict(hRoutingTracks=layers["routingTrackLayer"],
                         xPlateHRLayer=layers["routingTrackLayer"],
                         xPlateRLayer=layers["topPlateRLayer"],
+                        verticalRoutingLayer=layers["topPlateRLayer"],
                         cut_hRoutingTracks_vRoutingTracks=layers["routingCutLayer"],
                         cut_hRoutingLayer_vRoutingTracks=layers["routingCutLayer"],
                         cut_hRoutingLayer_topPlate=layers["routingCutLayer"],
                         xPlateVRLayer_dummyRing=layers["topPlateRLayer"])
+        layersDict["verticalRoutingLayer"            ]  =  DataBase.getDB().getTechnology().getLayer("metal3" )
         layersDict["hRoutingTracks"                   ]  =  DataBase.getDB().getTechnology().getLayer("metal2" )
         layersDict["xPlateHRLayer"                    ]  =  DataBase.getDB().getTechnology().getLayer("metal2" )
         layersDict["xPlateRLayer"                     ]  =  CapacitorUnit.getLayers( self )["bottomPlateRLayer"]
@@ -555,28 +557,116 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
 
     ## Iteratively draws the horizontal routing layers starting with bottom left elementary capacitor \f$ C_{00} \f$.
 
-    def drawHRLayers( self, xPlateRLayer ) :
+    @staticmethod
+    def _sameLayer(a, b):
+        return a.getMask() == b.getMask()
 
-        for i in range( 0,self.matrixDim["rows"] ):
-            for j in range( 0,self.matrixDim["columns"] ):
+    @staticmethod
+    def _junctionRule(rule, *layers):
+        tech = DataBase.getDB().getTechnology()
+        r = tech.getPhysicalRule(rule, *[str(layer.getName()) for layer in layers])
+        return max(r.getValue(0, True), r.getValue(0, False))
 
-                [ t , b ] = [  self.nets[self.matchingScheme[i][j]][0], self.nets[self.matchingScheme[i][j]][1] ]
-                dxDict                           =    self.__computeConnections__( i,j, self.matchingScheme[i][j] )
+    def _planJunction(self, cut, horizontal, vertical, stripe, y,
+                      conservativeEnclosure=0):
+        """Plan the via row and its horizontal landing from physical rules.
 
-                Horizontal.create ( t
-                                  , xPlateRLayer
-                                  , int(self.hRoutingLayerYCenter["topPlate"   ][i][j])
-                                  , int(self.hRoutingLayer_width)
-                                  , int(dxDict["topPlate"    ][ "source" ])
-                                  , int(dxDict["topPlate"    ][ "target" ]) )
-                Horizontal.create ( b
-                                  , xPlateRLayer
-                                  , int(self.hRoutingLayerYCenter["bottomPlate"][i][j])
-                                  , int(self.hRoutingLayer_width)
-                                  , int(dxDict["bottomPlate" ][ "source" ])
-                                  , int(dxDict["bottomPlate" ][ "target" ]) )
+        The vertical conductor already exists (or will be stretched). Its
+        enclosure constrains the via row; the horizontal enclosure determines
+        how far the branch must extend. All via edges lie on the foundry grid.
+        No capacitor type or process name is used here.
+        """
+        grid = DbU.fromGrid(1.0)
+        size = self._junctionRule('minWidth', cut)
+        space = self._ceilGrid(self._junctionRule('minSpacing', cut))
+        ev = self._junctionRule('minEnclosure', vertical, cut)
+        eh = self._junctionRule('minEnclosure', horizontal, cut)
+        # The existing configured stack may deliberately use a larger rule.
+        ev = max(ev, conservativeEnclosure)
+        if size <= 0 or space < 0 or min(ev, eh) < 0 or size % grid:
+            raise ValueError('Invalid capacitor routing via rules/grid')
+        def floorGrid(value): return (value//grid)*grid
+        left = self._ceilGrid(stripe[0]+ev)
+        right = floorGrid(stripe[2]-ev)
+        count = (right-left+space)//(size+space)
+        if count <= 0:
+            raise ValueError('Capacitor routing access too narrow for via enclosure')
+        span = count*size+(count-1)*space
+        x = max(left, min(right-span, self._ceilGrid((left+right-span)//2)))
+        # Fit on both conductors in Y as well, including the end of a stripe.
+        low = self._ceilGrid(max(stripe[1]+ev, y-self.hRoutingLayer_width//2+eh))
+        high = floorGrid(min(stripe[3]-ev, y+self.hRoutingLayer_width//2-eh)-size)
+        if low > high:
+            raise ValueError('Capacitor routing access too short for via enclosure')
+        y0 = max(low, min(high, self._ceilGrid(y-size//2)))
+        boxes = [(x+k*(size+space), y0, x+k*(size+space)+size, y0+size)
+                 for k in range(count)]
+        landing = (floorGrid(x-eh),
+                   y0-eh, self._ceilGrid(x+span+eh), y0+size+eh)
+        return (cut, boxes, landing)
 
-        return
+    @staticmethod
+    def _drawJunction(net, plan):
+        if plan is not None:
+            cut, boxes, _ = plan
+            for box in boxes:
+                Pad.create(net, cut, Box(*box))
+
+    def _plateAccessBox(self, unit, plate, trackCenter):
+        if plate == 'topPlate':
+            x = unit.getTopPlateRLayerXCenter()
+            w = unit.getTopPlateRLayerWidth()
+            dySource, dyTarget = self.__setStretchingDySourceDyTarget__(unit, self.topPlateStretching)
+            lo = min(dySource, dyTarget, unit.getTopPlateRLayerYMin())
+            hi = max(dySource, dyTarget, unit.getTopPlateRLayerYMax())
+        else:
+            left = unit.getBotPlateLeftRLayerXCenter()
+            right = unit.getBotPlateRightRLayerXCenter()
+            x = min((left,right), key=lambda x: abs(x-trackCenter))
+            w = unit.getBotPlateRLayerWidth()
+            lo,hi = unit.getBotPlateRLayerYMin(),unit.getBotPlateRLayerYMax()
+        return (x-w//2,lo,x+w//2,hi)
+
+    def drawHRLayers(self, horizontal):
+        """Build every branch from junction requirements, not track edges."""
+        self._branchJunctions = []
+        roles = self.getLayers()
+        routing = self.setLayers()
+        vertical = routing['verticalRoutingLayer']
+        contextual = self._needsBottomCutPlacement()
+        for i in range(self.matrixDim['rows']):
+            for j in range(self.matrixDim['columns']):
+                ident = self.matchingScheme[i][j]
+                unit = self.capacitor[i][j]
+                dx = self.__computeConnections__(i,j,ident)
+                for index,plate in enumerate(('topPlate','bottomPlate')):
+                    net = self.nets[ident][index]
+                    endpoints = dx[plate]
+                    lo,hi = sorted((endpoints['source'],endpoints['target']))
+                    y = self.hRoutingLayerYCenter[plate][i][j]
+                    x = endpoints['trackCenter']
+                    sourcePlan = targetPlan = None
+                    access = roles[plate+'RLayer']
+                    electrode = roles[plate+'Layer']
+                    # A branch on the electrode's layer needs no extra via.
+                    # Otherwise join its metallic access to the branch if the
+                    # layers differ. This is the same rule for either plate.
+                    if not self._sameLayer(electrode,horizontal) and not self._sameLayer(access,horizontal):
+                        sourcePlan = self._planJunction(roles['routingCutLayer'], horizontal,
+                                                        access,self._plateAccessBox(unit,plate,x),y)
+                        lo,hi = min(lo,sourcePlan[2][0]),max(hi,sourcePlan[2][2])
+                    # Keep the existing contextual solver for shared-stack
+                    # bottom vias. Other target vias use the ordinary planner.
+                    special = plate == 'bottomPlate' and contextual
+                    if not special:
+                        stripe = (x-self.vRoutingTrack_width//2,self.vRTInstance.getVTrackYMin(),
+                                  x+self.vRoutingTrack_width//2,self.vRTInstance.getVTrackYMax())
+                        targetPlan = self._planJunction(routing['cut_hRoutingLayer_vRoutingTracks'],
+                                                        horizontal,vertical,stripe,y,
+                                                        self.minEnclosure_vRoutingTrackCut)
+                        lo,hi = min(lo,targetPlan[2][0]),max(hi,targetPlan[2][2])
+                    Horizontal.create(net,horizontal,int(y),int(self.hRoutingLayer_width),int(lo),int(hi))
+                    self._branchJunctions.append((net,x,y,sourcePlan,targetPlan,special))
 
 
     ## Draws all required cuts using physical layers :
@@ -604,44 +694,15 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
 
 
 
-    def drawCuts_vRoutingTrack_HRLayer( self, cutLayer, cutNumber, enclosure_cut  ):
-
-        [ vRoutingTrackXCenter, cutXMin ] = [{}, {}]
-        contextual = self._needsBottomCutPlacement()
+    def drawCuts_vRoutingTrack_HRLayer(self, cutLayer, cutNumber, enclosure_cut):
         bottomRequests = []
-
-        for i in range( 0, self.matrixDim["rows"] ):
-            for j in range( 0, self.matrixDim["columns"] ):
-
-                if ( j % 2 == 0 ):
-                    leftVRTIds   = self.capacitorIds[0:self.capacitorsNumber//2]                       if (self.capacitorsNumber % 2 == 0)        else self.capacitorIds[0: int(self.capacitorsNumber//2+1)]
-                    rightVRTIds  = self.capacitorIds[self.capacitorsNumber//2 : self.capacitorsNumber] if (self.capacitorsNumber % 2 == 0)        else self.capacitorIds[int(self.capacitorsNumber//2+1) : self.capacitorsNumber]
-
-                else:
-                    leftVRTIds   = self.capacitorIds[self.capacitorsNumber//2 : self.capacitorsNumber] if (self.capacitorsNumber % 2 == 0)        else self.capacitorIds[int(self.capacitorsNumber//2+1) : self.capacitorsNumber]
-                    rightVRTIds  = self.capacitorIds[0:self.capacitorsNumber//2]                       if (self.capacitorsNumber % 2 == 0)        else self.capacitorIds[0: int(self.capacitorsNumber//2+1)]
-
-                index1           = j                                                                  if self.matchingScheme[i][j] in leftVRTIds else j+1
-
-                [topPlateLabel, bottomPlateLabel  ]     = [self.__setPlatesLabels__(i,j)["t"] , self.__setPlatesLabels__(i,j)["b"]]
-                vRoutingTrackXCenter["topPlate"   ]     =  self.vRoutingTrackXCenter[index1][topPlateLabel + str( self.matchingScheme[i][j] )]
-                vRoutingTrackXCenter["bottomPlate"]     =  self.vRoutingTrackXCenter[index1][bottomPlateLabel + str( self.matchingScheme[i][j] )]
-
-                cutXMin["topPlate"   ]                  =  vRoutingTrackXCenter["topPlate"   ] - self.vRoutingTrack_width//2 + enclosure_cut + self.minWidth_hRoutingTrackCut//2
-                cutXMin["bottomPlate"]                  =  vRoutingTrackXCenter["bottomPlate"] - self.vRoutingTrack_width//2 + enclosure_cut + self.minWidth_hRoutingTrackCut//2
-                [ t , b ]        = [ self.nets[self.matchingScheme[i][j]][0] , self.nets[self.matchingScheme[i][j]][1] ]
-
-                self.drawOneCut_vRoutingTrack_HRLayer( t, cutLayer, cutXMin["topPlate"   ],  self.hRoutingLayerYCenter["topPlate"   ][i][j], cutNumber )
-                if contextual:
-                    bottomRequests.append((b, vRoutingTrackXCenter["bottomPlate"],
-                                           self.hRoutingLayerYCenter["bottomPlate"][i][j]))
-                else:
-                    self.drawOneCut_vRoutingTrack_HRLayer( b, cutLayer, cutXMin["bottomPlate"],  self.hRoutingLayerYCenter["bottomPlate"][i][j], cutNumber )
-
-        if contextual:
+        for net,x,y,sourcePlan,targetPlan,special in self._branchJunctions:
+            if special:
+                bottomRequests.append((net,x,y))
+            else:
+                self._drawJunction(net,targetPlan)
+        if bottomRequests:
             self._placeBottomRoutingCuts(cutLayer,bottomRequests)
-        return
-
 
 
     ## Draws one cut, in layer \c cutLayer, in order to connect a vertical routing track, at position \c cutXMin in metal 2, and a horizontal routing track, at position \c cutYMin in metal 3.
@@ -830,20 +891,11 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
 
 
     #  \param     cutLayer
-    def drawCuts_stretchedTopPlate( self, cutLayer ):
-
-        layer_width                 = self.capacitor[0][0].getTopPlateRLayerWidth()
-        cutNumber                   = CapacitorUnit.cutMaxNumber( self, layer_width , self.minWidth_hRoutingLayer_topPlate_cut, self.minSpacing_hRoutingLayer_topPlate_cut , self.minEnclosure_hRoutingLayer_topPlate_cut  )
-        enclosure_hRoutingTrack_cut = (layer_width - cutNumber*self.minWidth_hRoutingLayer_topPlate_cut - (cutNumber - 1)*self.minSpacing_hRoutingLayer_topPlate_cut)//2
-
-        for i in range(0, self.matrixDim["rows"] ):
-            for j in range(0, self.matrixDim["columns"] ):
-
-                tNet  = self.nets[self.matchingScheme[i][j]][0]
-                cutXMin      = self.capacitor[i][j].getTopPlateRLayerXMin() + enclosure_hRoutingTrack_cut + self.minWidth_hRoutingLayer_topPlate_cut//2
-                CapacitorUnit.cutLine( self, tNet, cutLayer, cutXMin , self.hRoutingLayerYCenter["topPlate"][i][j] , self.minWidth_hRoutingLayer_topPlate_cut, self.minWidth_hRoutingLayer_topPlate_cut, self.minSpacing_hRoutingLayer_topPlate_cut, cutNumber, 'horizontal' )
-
-        return
+    def drawCuts_stretchedTopPlate(self, cutLayer):
+        # Historical entry point: both electrode accesses now use the same
+        # junction planner, including a lower access on a different layer.
+        for net,x,y,sourcePlan,targetPlan,special in self._branchJunctions:
+            self._drawJunction(net,sourcePlan)
 
 
     def drawDummyRing_hRTracks_Cuts( self, dummyNet, side, cutLayer ):
@@ -958,6 +1010,9 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
 #            bottomPlateLabel = 'b' if self.dummyElement == False or not( self.__isCapacitorAdummy__(capacitorIdentifier) ) else 't'
            #print("bottomPlateLabel",bottomPlateLabel)
             dxDict["bottomPlate" ][ "target" ]  =  self.__findHRLDyTrarget__( i, j, bottomPlateLabel, leftVRTIds, rightVRTIds )
+            side = self.vRoutingTrack_width//2 if capacitorIdentifier in leftVRTIds else -self.vRoutingTrack_width//2
+            for plate in ('topPlate','bottomPlate'):
+                dxDict[plate]['trackCenter'] = dxDict[plate]['target'] + side
 
         else : raise Error(1, '__computeConnections__(): Unknown capacitor Id : %s.' %capacitorIdentifier )
 
