@@ -281,6 +281,15 @@ class CapacitorUnit():
     def _mimProfile(self):
         return self.rules.getMimLayout() if self.capacitorType == 'MIMCap' else None
 
+    def _hasContextualBottomCutSpacing(self):
+        """A plate-specific spacing may be larger than ordinary cut spacing."""
+        if self.capacitorType != 'MIMCap':
+            return False
+        cut = self.getLayers()['bottomPlateCutLayer']
+        tech = DataBase.getDB().getTechnology()
+        ordinary = tech.getPhysicalRule('minSpacing', str(cut.getName())).getValue()
+        return self.minSpacingOnBotPlate_cut > ordinary
+
     @staticmethod
     def _ceilGrid(value, multiple=1):
         step = DbU.fromGrid(float(multiple))

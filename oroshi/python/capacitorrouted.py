@@ -25,6 +25,10 @@ staticInitialization( True )
 #  An elementary capacitor unit can be a part of C1 or C2 according to the matching scheme. However, to respect common-centroid layout specifications, for C1 and C2 to be equal, the matrix number of colums and number of rows must be both even. Addionnally, the number of elementary capacitors dedicated to C1 must be equal to those dedicated to C2. These two conditions are tested in one of the class methods. An exception is raised if at least one of the two is not respected.
 
 
+class BottomRoutingPlacementError(Exception):
+    """The compact matrix routing channel cannot fit the bottom landings."""
+
+
 class RoutMatchedCapacitor( VerticalRoutingTracks ):
 
     rules = getRules()
@@ -188,10 +192,14 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
               self.drawHRoutingTracks  ( layersDict["hRoutingTracks"] )
               self.__stretchTopPlates__( self.capacitor
                                        , layersDict["xPlateRLayer"                     ] )
+              if self.dummyRing and self._needsBottomCutPlacement():
+                # Include the fixed dummy-ring geometry in the clearance search.
+                self.routeDummyRing(layersDict["xPlateVRLayer_dummyRing"],
+                                    layersDict["cut_hRoutingTracks_vRoutingTracks"])
               self.drawCuts            ( layersDict["cut_hRoutingLayer_vRoutingTracks" ]
                                        , layersDict["cut_hRoutingTracks_vRoutingTracks"]
                                        , layersDict["cut_hRoutingLayer_topPlate"       ] )
-              if self.dummyRing:
+              if self.dummyRing and not self._needsBottomCutPlacement():
                 self.routeDummyRing( layersDict ["xPlateVRLayer_dummyRing"         ]
                                    , layersDict["cut_hRoutingTracks_vRoutingTracks"] )
           else:
@@ -582,9 +590,15 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
         cutNumber                   =  CapacitorUnit.cutMaxNumber( self, self.vRoutingTrack_width, self.minWidth_vRoutingTrackCut, self.minSpacing_vRoutingTrackCut , self.minEnclosure_vRoutingTrackCut  )
         enclosure_hRoutingTrack_cut = (self.vRoutingTrack_width - cutNumber*self.minWidth_hRoutingTrackCut - (cutNumber - 1)*self.minSpacing_hRoutingTrackCut)//2
 
-        self.drawCuts_vRoutingTrack_HRLayer       ( layer_hRTrack_hRLayer, cutNumber, enclosure_hRoutingTrack_cut )
-        self.drawCuts_vRoutingTrack_hRoutingTrack ( layer_tracksCut      , cutNumber, enclosure_hRoutingTrack_cut )
-        self.drawCuts_stretchedTopPlate           ( layer_topPlateCut                                             )
+        if self._needsBottomCutPlacement():
+            # Reserve the ordinary contacts before solving the plate landings.
+            self.drawCuts_vRoutingTrack_hRoutingTrack(layer_tracksCut, cutNumber, enclosure_hRoutingTrack_cut)
+            self.drawCuts_stretchedTopPlate(layer_topPlateCut)
+            self.drawCuts_vRoutingTrack_HRLayer(layer_hRTrack_hRLayer, cutNumber, enclosure_hRoutingTrack_cut)
+        else:
+            self.drawCuts_vRoutingTrack_HRLayer       ( layer_hRTrack_hRLayer, cutNumber, enclosure_hRoutingTrack_cut )
+            self.drawCuts_vRoutingTrack_hRoutingTrack ( layer_tracksCut      , cutNumber, enclosure_hRoutingTrack_cut )
+            self.drawCuts_stretchedTopPlate           ( layer_topPlateCut                                             )
 
         return
 
@@ -593,6 +607,8 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
     def drawCuts_vRoutingTrack_HRLayer( self, cutLayer, cutNumber, enclosure_cut  ):
 
         [ vRoutingTrackXCenter, cutXMin ] = [{}, {}]
+        contextual = self._needsBottomCutPlacement()
+        bottomRequests = []
 
         for i in range( 0, self.matrixDim["rows"] ):
             for j in range( 0, self.matrixDim["columns"] ):
@@ -616,13 +632,179 @@ class RoutMatchedCapacitor( VerticalRoutingTracks ):
                 [ t , b ]        = [ self.nets[self.matchingScheme[i][j]][0] , self.nets[self.matchingScheme[i][j]][1] ]
 
                 self.drawOneCut_vRoutingTrack_HRLayer( t, cutLayer, cutXMin["topPlate"   ],  self.hRoutingLayerYCenter["topPlate"   ][i][j], cutNumber )
-                self.drawOneCut_vRoutingTrack_HRLayer( b, cutLayer, cutXMin["bottomPlate"],  self.hRoutingLayerYCenter["bottomPlate"][i][j], cutNumber )
+                if contextual:
+                    bottomRequests.append((b, vRoutingTrackXCenter["bottomPlate"],
+                                           self.hRoutingLayerYCenter["bottomPlate"][i][j]))
+                else:
+                    self.drawOneCut_vRoutingTrack_HRLayer( b, cutLayer, cutXMin["bottomPlate"],  self.hRoutingLayerYCenter["bottomPlate"][i][j], cutNumber )
 
+        if contextual:
+            self._placeBottomRoutingCuts(cutLayer,bottomRequests)
         return
 
 
 
     ## Draws one cut, in layer \c cutLayer, in order to connect a vertical routing track, at position \c cutXMin in metal 2, and a horizontal routing track, at position \c cutYMin in metal 3.
+    def _needsBottomCutPlacement(self):
+        """Only a shared cut/landing stack can propagate the plate rule."""
+        if not self._hasContextualBottomCutSpacing():
+            return False
+        layers = self.getLayers()
+        return (layers['bottomPlateCutLayer'].getMask() == layers['routingCutLayer'].getMask()
+                and layers['bottomPlateLayer'].getMask() == layers['routingTrackLayer'].getMask())
+
+    @staticmethod
+    def _rectDistance2(a, b):
+        dx = max(0, a[0]-b[2], b[0]-a[2])
+        dy = max(0, a[1]-b[3], b[1]-a[3])
+        return dx*dx + dy*dy
+
+    @staticmethod
+    def _rectContains(a, b):
+        return a[0] <= b[0] and a[1] <= b[1] and a[2] >= b[2] and a[3] >= b[3]
+
+    @staticmethod
+    def _rectBox(box):
+        return (box.getXMin(), box.getYMin(), box.getXMax(), box.getYMax())
+
+    def _placeBottomRoutingCuts(self, cutLayer, requests):
+        """Place bottom-plate landings after all ordinary cuts are available.
+
+        Preserve the existing horizontal segments. Move a landing along its
+        vertical stripe on the manufacturing grid, adding a landing-layer
+        extension only when needed. First keep each row at a common ordinate;
+        if that fails, try the individual landings. No PDK-specific distances.
+        An infeasible placement is diagnosed, never silently drawn off-rule.
+        """
+        if not requests:
+            return
+        layers = self.setLayers()
+        landing = layers['xPlateHRLayer']
+        stripe = layers['xPlateRLayer']
+        grid = DbU.fromGrid(1.0)
+        size = self.minWidth_hRoutingLayer_vRoutingTrack_cut
+        special = self.minSpacingOnBotPlate_cut
+        ordinary = self.minSpacing_hRoutingLayer_vRoutingTrack_cut
+        e2 = self.minEnclosure_hRoutingLayer_vRoutingTrack_cut
+        e3 = self.minEnclosure_vRoutingTrackCut
+        metalSpacing = self.minSpacing_hRoutingLayer
+        rect = self._rectBox
+        dist2 = self._rectDistance2
+        contains = self._rectContains
+
+        # All existing cuts are considered for ordinary spacing; only those
+        # on bottom armatures (outside their MIM marker) get the larger rule.
+        plates = [(rect(unit.bottomPlateBox),
+                   rect(unit.topPlateBox))
+                  for row in self.vRTInstance.capacitor for unit in row]
+        cuts, bottomCuts, landings, stripes = [], [], [], {}
+        for net in self.device.getNets():
+            name = str(net.getName())
+            for component in net.getComponents():
+                layer = component.getLayer()
+                if layer is None:
+                    continue
+                mask = layer.getMask()
+                b = rect(component.getBoundingBox())
+                if mask == cutLayer.getMask():
+                    cuts.append(b)
+                    if any(contains(bp,b) and not contains(tp,b) for bp,tp in plates):
+                        bottomCuts.append(b)
+                elif mask == landing.getMask():
+                    landings.append((name,b))
+                elif mask == stripe.getMask():
+                    stripes.setdefault(name,[]).append(b)
+
+        # Do not silently leave a bottom-cut conflict between two units.
+        bottomCuts = sorted(set(bottomCuts))
+        for i,b in enumerate(bottomCuts):
+            if any(dist2(b,q) < special*special for q in bottomCuts[:i]):
+                raise BottomRoutingPlacementError('MIM bottom cut arrays need a wider matrix channel.')
+
+        # The special rule applies to multiple cuts in a landing too.
+        count = (self.vRoutingTrack_width-2*max(e2,e3)+special)//(size+special)
+        if count <= 0:
+            raise BottomRoutingPlacementError('MIM bottom routing stripe cannot contain a cut.')
+        span = count*size + (count-1)*special
+        halfY = self._ceilGrid(size//2 + e2)
+        byRow = {}
+        unique = set()
+        for net, x, y in requests:
+            key = (str(net.getName()),x,y)
+            if key not in unique:
+                byRow.setdefault(y,[]).append((net,x,y))
+                unique.add(key)
+        ab = self.device.getAbutmentBox()
+        limit = ab.getHeight()//grid
+        accepted = []
+
+        def candidate(group, dy):
+            planned = []
+            for net,x,y in group:
+                name = str(net.getName())
+                ny = y + dy
+                # Round the first cut *edge* onto the foundry grid. The
+                # extra enclosure checks below also cover asymmetric arrays.
+                left = self._ceilGrid(x-span//2)
+                right = left+span
+                halfX = self._ceilGrid(max(x-left,right-x)+e2)
+                if halfX*2 < self.minWidth_hRoutingLayer:
+                    halfX = self._ceilGrid((self.minWidth_hRoutingLayer+1)//2)
+                stub = (x-halfX,min(y,ny)-halfY,x+halfX,max(y,ny)+halfY)
+                if not contains(rect(ab),stub):
+                    return None
+                if any(nn != name and dist2(stub,b) < metalSpacing*metalSpacing
+                       for nn,b in landings + [(p[0],p[6]) for p in accepted+planned]):
+                    return None
+                boxes = [(left+i*(size+special),ny-size//2,
+                          left+i*(size+special)+size,ny-size//2+size)
+                         for i in range(count)]
+                otherCuts = [b for p in accepted+planned for b in p[7]]
+                for b in boxes:
+                    if any(v % grid for v in b):
+                        return None
+                    if any(dist2(b,q) < special*special for q in bottomCuts+otherCuts):
+                        return None
+                    if any(dist2(b,q) < ordinary*ordinary for q in cuts):
+                        return None
+                    # The bottom landing must remain outside the upper armature.
+                    if any(dist2(b,tp) < self.minSpacing_botPlateCut_topPlate**2
+                           for _,tp in plates):
+                        return None
+                    widened = (b[0]-e3,b[1]-e3,b[2]+e3,b[3]+e3)
+                    if not any(contains(q,widened) for q in stripes.get(name,[])):
+                        return None
+                planned.append((name,net,x,y,ny,left,stub,boxes))
+            return planned
+
+        def find(group):
+            for step in range(limit+1):
+                for dy in (0,) if step == 0 else (step*grid,-step*grid):
+                    result = candidate(group,dy)
+                    if result is not None:
+                        return result
+            return None
+
+        # All landings in a group are reserved together, including later
+        # cut-to-cut and metal-to-metal checks for neighbouring groups.
+        for y,group in sorted(byRow.items()):
+            result = find(group)
+            if result is not None:
+                accepted.extend(result)
+                continue
+            for request in group:
+                result = find([request])
+                if result is None:
+                    raise BottomRoutingPlacementError('MIM bottom cut has no legal position on its routing stripe.')
+                accepted.extend(result)
+
+        for name,net,x,y,ny,left,stub,boxes in accepted:
+            if ny != y or not any(nn == name and contains(b,stub) for nn,b in landings):
+                Vertical.create(net,landing,x,stub[2]-stub[0],stub[1],stub[3])
+            CapacitorUnit.cutLine(self,net,cutLayer,left+size//2,ny,
+                                  size,size,special,count,'horizontal')
+
+
     def drawOneCut_vRoutingTrack_HRLayer( self, net, cutLayer, cutXMin, cutYMin, cutNumber ):
 
         CapacitorUnit.cutLine(self,net,cutLayer,cutXMin,cutYMin,self.minWidth_hRoutingLayer_vRoutingTrack_cut,self.minWidth_hRoutingLayer_vRoutingTrack_cut,self.minSpacing_hRoutingLayer_vRoutingTrack_cut,cutNumber,'horizontal')
