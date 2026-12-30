@@ -11,7 +11,7 @@ from .                      import getRules, paramsmatrix
 from .capacitorunit         import CapacitorUnit
 from .capacitormatrix       import CapacitorStack
 from .capacitorvrtracks     import VerticalRoutingTracks
-from .capacitorrouted       import RoutMatchedCapacitor
+from .capacitorrouted       import RoutMatchedCapacitor, BottomRoutingPlacementError
 from .capacitorroutedsingle import RouteCapacitorSingle
 
 
@@ -115,6 +115,8 @@ def layout ( device, bbMode ):
         if device.isPIP(): typeArg = 'PIPCap'
         if device.isMIM(): typeArg = 'MIMCap'
         if device.isMOM(): typeArg = 'MOMCap'
+        if typeArg == 'MIMCap' and getRules().getMimLayout() and dummyArg:
+            raise ValueError('MIMLayoutProfile 1: dummy-ring routing is not yet validated')
         
         if len(capaValuesArg) == 1:
          # One capa, multiple units.
@@ -133,24 +135,35 @@ def layout ( device, bbMode ):
                                              , bottomPlateWSpec=[0,1] )
             capaSingle.route()
         else:
-           # Two capa, multiple units.
-           #Breakpoint.setStopLevel( 200 )
-            capaGenerator = CapacitorStack( device
-                                          , capaValuesArg # [ 240, 720 ]  # capaValuesArg (fF).
-                                          , typeArg
-                                          , [0,0]         # AB position.
-                                          , vTrackNetsArg
-                                          , matrixDim     =matrixSizeArg
-                                          , matchingMode  =True
-                                          , matchingScheme=matchingSchemeArg
-                                          , dummyRing     =dummyArg
-                                          )
-            capaMatrix = capaGenerator.create()
-            capaTracks = VerticalRoutingTracks( capaGenerator, capaMatrix, True )
-            capaTracks.create()
-          
-            capaRouted = RoutMatchedCapacitor( capaTracks )
-            capaRouted.route()
+           # Try the compact layout first. Only the dedicated placement
+           # error triggers the wider-channel retry; unrelated errors must
+           # not be hidden. Rebuild geometry, keeping the device and nets.
+            for wideChannels in (False, True):
+                sessionDepth = UpdateSession.getStackSize()
+                try:
+                    capaGenerator = CapacitorStack( device
+                                                  , capaValuesArg
+                                                  , typeArg
+                                                  , [0,0]
+                                                  , vTrackNetsArg
+                                                  , matrixDim=matrixSizeArg
+                                                  , matchingMode=True
+                                                  , matchingScheme=matchingSchemeArg
+                                                  , dummyRing=dummyArg )
+                    capaGenerator.wideBottomRoutingChannels = wideChannels
+                    capaMatrix = capaGenerator.create()
+                    capaTracks = VerticalRoutingTracks(capaGenerator, capaMatrix, True)
+                    capaTracks.create()
+                    capaRouted = RoutMatchedCapacitor(capaTracks)
+                    capaRouted.route()
+                    break
+                except BottomRoutingPlacementError:
+                    while UpdateSession.getStackSize() > sessionDepth:
+                        UpdateSession.close()
+                    device.destroyLayout()
+                    if wideChannels:
+                        raise
+                    trace(100, 'Retry MIM matrix with wider bottom-routing channels.\n')
         
         for pair in vTrackNetsArg:
             for net in pair:

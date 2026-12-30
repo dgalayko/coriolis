@@ -64,6 +64,9 @@ class CapacitorStack( CapacitorUnit ):
         self.matchingScheme       =  matchingScheme
         self.dummyRingPosition    =  {}
         self.abutmentBox_spacing  =  0
+        self.parallelSpacingX     =  0
+        self.parallelSpacingY     =  0
+        self.wideBottomRoutingChannels = False
         self.vRoutingTrack_width  =  0
 
         if self.__areInputDataOK__(capacitance):
@@ -97,7 +100,15 @@ class CapacitorStack( CapacitorUnit ):
     def setRules( self ) :
 
         CapacitorUnit.setRules( self )
-
+        if self._mimProfile():
+            self.minWidth_vRoutingTrack = self.metal3Width
+            self.minSpacing_vRoutingTrack = self.minSpacing_access
+            self.minWidth_vRoutingTrackCut = self.minWidth_routingTrackcut
+            self.minSpacing_vRoutingTrackCut = self.minSpacing_routingTrackcut
+            self.minEnclosure_vRoutingTrackCut = self.minEnclo_routingTrackMetal_cut
+            self.minWidth_hRoutingLayer_topPlate_cut = self.minWidth_routingTrackcut
+            self.minEnclosure_hRoutingLayer_topPlate_cut = self.minEnclo_routingTrackMetal_cut
+            return
         self.minWidth_vRoutingTrack        = CapacitorStack.rules.minWidth_metal3
         self.minSpacing_vRoutingTrack      = CapacitorStack.rules.minSpacingWide1_metal3
         self.minWidth_vRoutingTrackCut     = CapacitorStack.rules.minWidth_cut2
@@ -118,6 +129,12 @@ class CapacitorStack( CapacitorUnit ):
 
     def __initMatchingMode__( self ) :
 
+        if self.wideBottomRoutingChannels:
+            # The compact arrangement could not place all plate landings.
+            # A full special-rule gap is a conservative retry, used only
+            # for shared bottom-plate routing with a contextual cut rule.
+            self.minSpacing_vRoutingTrack = max(self.minSpacing_vRoutingTrack,
+                                                 self.minSpacingOnBotPlate_cut)
         self.vRoutingTrack_width =   max( self.minWidth_vRoutingTrack, 2*self.minEnclosure_vRoutingTrackCut + self.minWidth_vRoutingTrackCut,self.minWidth_hRoutingLayer_topPlate_cut + 2*self.minEnclosure_hRoutingLayer_topPlate_cut )
         if ( self.capacitorsNumber  % 2 == 0 ) : [factor1 , factor2 ] = [ self.capacitorsNumber    , (self.capacitorsNumber +1) ]
         if ( self.capacitorsNumber  % 2 != 0 ) : [factor1 , factor2 ] = [ self.capacitorsNumber +1 ,  self.capacitorsNumber +2  ]
@@ -161,7 +178,7 @@ class CapacitorStack( CapacitorUnit ):
     def __initGivenNonZeroUnitCap__( self, capacitance, unitCap ):
 
         if ( self.matrixDim["columns"]>1 or self.matrixDim["rows"]>1 ) : # jai donne les dim de la  matrice
-            if self.matrixDim["columns"]*self.matrixDim["rows"] == capacitance/unitCap :
+            if self._sameCapValue(self.matrixDim["columns"]*self.matrixDim["rows"], capacitance/unitCap):
                 self.__initMatrixMode__( capacitance, unitCap )
 
             else : raise Error( 1, '__init__() : Matrix dimensions and unit capacitance are not compatible : "capacitance %d divides by unit capacitance %s != columns %d * rows %d ".' %( capacitance, unitCap, self.matrixDim["columns"], self.matrixDim["rows"] ) )
@@ -187,7 +204,7 @@ class CapacitorStack( CapacitorUnit ):
 
             unitCapList = self.computeUnitCap(capacitance)
 
-            if len( list(numpy.unique(unitCapList)) ) == 1 :
+            if (all(self._sameCapValue(x, unitCapList[0]) for x in unitCapList) if self._mimProfile() else len(list(numpy.unique(unitCapList))) == 1):
 
                 unitCapDim = self.__computeCapDim__( unitCapList[0], self.capacitorType )
 
@@ -251,7 +268,7 @@ class CapacitorStack( CapacitorUnit ):
         for k in range(0, self.capacitorsNumber):
             #print('self.capacitorIdOccurence( k )',self.capacitorIdOccurence( k ))
             factor = capacitance[k]/unitCap
-            if factor != self.capacitorIdOccurence( k ) : state = False
+            if not self._sameCapValue(factor, self.capacitorIdOccurence(k)): state = False
 
         return state
 
@@ -329,6 +346,30 @@ class CapacitorStack( CapacitorUnit ):
 
     ## Draw the compact or matrix of capacitors. First, . Second, . Finally, .
 
+    def _computeParallelSpacing(self):
+        """Keep the existing matrix pitch unless facing bottom cuts need more.
+
+        Use an undrawn unit so that the margins are those of the actual cut
+        arrays, not assumptions about a particular MIM stack.
+        """
+        self.parallelSpacingX = self.parallelSpacingY = 0
+        if not self.doMatrix or not self._hasContextualBottomCutSpacing():
+            return
+        unit = CapacitorUnit(self.device, self.capacitorType, [0, 0],
+                             capacitance=self.unitCapacitance)
+        unit.setRules()
+        unit.computeDimensions(unit.capDim, None, None)
+        box = unit.abutmentBoxDict
+        w = unit.minWidth_botPlatecut
+        h = unit.minheight_topPlatecut if not unit._mimProfile() else w
+        gapX = box['width'] - (unit.getBottomPlateRightCutXMin()
+                               - unit.getBottomPlateLeftCutXMin() + w)
+        gapY = box['height'] - (unit.getBottomPlateRightCutYMax()
+                                - unit.getBottomPlateRightCutYMin() + h)
+        spacing = unit.minSpacingOnBotPlate_cut
+        self.parallelSpacingX = self._ceilGrid(max(0, spacing-gapX))
+        self.parallelSpacingY = self._ceilGrid(max(0, spacing-gapY))
+
     def create( self, bbMode = False ):
 
         UpdateSession.open()
@@ -338,6 +379,8 @@ class CapacitorStack( CapacitorUnit ):
 
         if self.matchingMode == True :
             self.__initMatchingMode__()
+        else:
+            self._computeParallelSpacing()
 
         self.drawAbutmentBox( self.abutmentBox_spacing )
 
@@ -395,7 +438,7 @@ class CapacitorStack( CapacitorUnit ):
         self.createElementInCapacitorLine( line, matchingSchemeRowIndex,0 )
         limit  =   self.matrixDim["columns"] + 2 if self.dummyRing == True else self.matrixDim["columns"]
         for j in range(1, limit ) :
-            line.append( CapacitorUnit( self.device, self.capacitorType, [line[j-1].abutmentBox.getXMax() + abutmentBox_spacing, dy], capacitance = self.unitCapacitance ) )
+            line.append( CapacitorUnit( self.device, self.capacitorType, [line[j-1].abutmentBox.getXMax() + abutmentBox_spacing + self.parallelSpacingX, dy], capacitance = self.unitCapacitance ) )
             self.createElementInCapacitorLine( line, matchingSchemeRowIndex,j )
 
         return line
@@ -428,7 +471,7 @@ class CapacitorStack( CapacitorUnit ):
         matrix = [ self.capacitorLine( self.abutmentBoxPosition["YMin"], abutmentBox_spacing,0 ) ]
         limit  =   self.matrixDim["rows"] + 2 if self.dummyRing == True else self.matrixDim["rows"]
         for i in range( 1, limit ):
-            matrix.append( self.capacitorLine( matrix[i-1][-1].abutmentBox.getYMax() + abutmentBox_spacing, abutmentBox_spacing, i) )
+            matrix.append( self.capacitorLine( matrix[i-1][-1].abutmentBox.getYMax() + abutmentBox_spacing + self.parallelSpacingY, abutmentBox_spacing, i) )
 
         return matrix
 
@@ -440,12 +483,12 @@ class CapacitorStack( CapacitorUnit ):
 
         if direction == 'vertical':
             for i in range(1, self.matrixDim["rows"] + 2):
-                dummyList.append( CapacitorUnit( self.device, self.capacitorType, [dx, dummyList[i-1].abutmentBox.getYMax() + self.abutmentBox_spacing], capacitance = self.unitCapacitance ) )
+                dummyList.append( CapacitorUnit( self.device, self.capacitorType, [dx, dummyList[i-1].abutmentBox.getYMax() + self.abutmentBox_spacing + self.parallelSpacingY], capacitance = self.unitCapacitance ) )
                 dummyList[i].create(self.nets[-1][0], self.nets[-1][1])
 
         elif direction == 'horizontal':
             for j in range(1, self.matrixDim["columns"] + 2):
-                dummyList.append( CapacitorUnit( self.device, self.capacitorType, [dummyList[j-1].abutmentBox.getXMax() + self.abutmentBox_spacing, dy], capacitance = self.unitCapacitance ) )
+                dummyList.append( CapacitorUnit( self.device, self.capacitorType, [dummyList[j-1].abutmentBox.getXMax() + self.abutmentBox_spacing + self.parallelSpacingX, dy], capacitance = self.unitCapacitance ) )
                 dummyList[j].create(self.nets[-1][0], self.nets[-1][1])
 
         else : raise Error(1,'dummyLine() : Direction must be either "horizontal" or "vertical".' %direction)
@@ -463,8 +506,8 @@ class CapacitorStack( CapacitorUnit ):
         [widthFactor1 , widthFactor2 ] = [self.matrixDim["columns"] , (self.matrixDim["columns"] - 1)] if self.dummyRing == False else [self.matrixDim["columns"] + 2, (self.matrixDim["columns"] + 1)]
         [heightFactor1, heightFactor2] = [self.matrixDim["rows"   ] , (self.matrixDim["rows"   ] - 1)] if self.dummyRing == False else [self.matrixDim["rows"   ] + 2, (self.matrixDim["rows"   ] + 1)]
         abutmentBoxDimElement  = CapacitorUnit.computeAbutmentBoxDimensions(self, capDim)
-        abutmentBoxWidth       =  widthFactor1 *abutmentBoxDimElement["width" ] + widthFactor2 *abutmentBox_spacing
-        abutmentBoxHeight      =  heightFactor1*abutmentBoxDimElement["height"] + heightFactor2*abutmentBox_spacing
+        abutmentBoxWidth       =  widthFactor1 *abutmentBoxDimElement["width" ] + widthFactor2 * (abutmentBox_spacing + self.parallelSpacingX)
+        abutmentBoxHeight      =  heightFactor1*abutmentBoxDimElement["height"] + heightFactor2 * (abutmentBox_spacing + self.parallelSpacingY)
 
         abutmentBoxDimensions  = { "XMin" : self.abutmentBoxPosition["XMin"], "YMin" : self.abutmentBoxPosition["YMin"], "width" : abutmentBoxWidth , "height" : abutmentBoxHeight,  "surface" :  abutmentBoxWidth*abutmentBoxHeight}
 

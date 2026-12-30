@@ -68,20 +68,28 @@ class VerticalRoutingTracks ( CapacitorStack ):
         return
 
 
-    def getVTrackYMin ( self ): return self.vRoutingTrackDict["YMin"] - self.hRoutingTrack_width/2
-    def getVTrackYMax ( self ): return self.vRoutingTrackDict["YMax"] + self.hRoutingTrack_width/2
+    def getVTrackYMin ( self ): return self.vRoutingTrackDict["YMin"] - self.hRoutingTrack_width//2
+    def getVTrackYMax ( self ): return self.vRoutingTrackDict["YMax"] + self.hRoutingTrack_width//2
 
 
     ## Sets vertical stretching value considering spacing between elementary capacitors in the matrix.
     #  \return stratching value.
-    def __setStretching__( self ): return self.minSpacing_botPlate + self.abutmentBox_spacing/2        
+    def __setStretching__( self ): return self.minSpacing_botPlate + self.abutmentBox_spacing//2
 
     ## Defines technology rules used to draw the layout. Some of the rules, namely those describing routeing layers and tracks are applicable for both MIM and PIP capacitors. However, cuts rules are different. \remark All \c CapacitorStack class rules are also reloaded in this class. An exception is raised if the entered capacitor type is unsupported. 
     #  \return a dictionary  with rules labels as keys and rules content as values.
 
     def setRules ( self ):
         CapacitorStack.setRules( self )
-
+        if self._mimProfile():
+            self.minWidth_hRoutingTrackCut = self.minWidth_routingTrackcut
+            self.minWidth_hRoutingLayer_vRoutingTrack_cut = self.minWidth_routingTrackcut
+            self.minWidth_hRoutingTrack = self.metal2Width
+            self.minEnclosure_hRoutingLayer_vRoutingTrack_cut = self.minEnclo_routingTrackMetal_cut
+            self.minEnclosure_hRoutingTrackCut = self.minEnclo_routingTrackMetal_cut
+            self.minWidth_hRoutingLayer = self.metal2Width
+            self.minSpacing_hRoutingTrack = self.minSpacing_hRouting
+            return
         self.minWidth_hRoutingTrackCut                    = VerticalRoutingTracks.rules.minWidth_cut2
         self.minWidth_hRoutingLayer_vRoutingTrack_cut     = VerticalRoutingTracks.rules.minWidth_cut2
         self.minWidth_hRoutingTrack                       = VerticalRoutingTracks.rules.minWidth_metal2
@@ -97,7 +105,7 @@ class VerticalRoutingTracks ( CapacitorStack ):
         UpdateSession.open           ()
          
         self.setRules                ()
-        vRoutingTracksLayer  =  DataBase.getDB().getTechnology().getLayer("metal3" )
+        vRoutingTracksLayer  =  self.getLayers()["topPlateRLayer"] if self._mimProfile() else DataBase.getDB().getTechnology().getLayer("metal3")
        #print 'self.capacitorInstance.doMatrix:', self.capacitorInstance.doMatrix
        #print 'self.capacitorsNumber:', self.capacitorsNumber
 
@@ -120,18 +128,18 @@ class VerticalRoutingTracks ( CapacitorStack ):
     #  have and inversely for odd columns numbers. 
 
     def drawVRoutingTracks ( self, vRoutingTracksLayer ) :
-        netsDistribution = self.__setNetsDistribution__()
-        k = 0
         for j in range( 0, self.matrixDim["columns"] + 1 ):
           for key in self.vRoutingTrackXCenter[j]:
             if self.vRoutingTrackXCenter[j][key] is not None:
-              Vertical.create( netsDistribution[j][k]
+              # The key identifies the net even when other tracks in this
+              # channel were eliminated or when it contains several pairs.
+              net = self.nets[int(key[1:])][0 if key[0]=='t' else 1]
+              Vertical.create( net
                              , vRoutingTracksLayer
                              , int(self.vRoutingTrackXCenter[j][key])
                              , int(self.vRoutingTrack_width)
                              , int(self.getVTrackYMin())
                              , int(self.getVTrackYMax() ))
-              k = k + 1 if k < len(key)-1 else 0
         return
 
 
@@ -152,8 +160,8 @@ class VerticalRoutingTracks ( CapacitorStack ):
           trace( 101, '\tAdjust height: {0}\n'.format( DbU.getValueString(heightAdjust) ))
           trace( 101, '\tHeight before adjust: {0}\n'.format( DbU.getValueString(self.maximumPosition - self.minimumPosition) ))
           trace( 101, '\tminimum before adjust: {0}\n'.format( DbU.getValueString(self.minimumPosition) ))
-          self.maximumPosition += heightAdjust/2
-          self.minimumPosition -= heightAdjust/2
+          self.maximumPosition += heightAdjust//2
+          self.minimumPosition -= heightAdjust//2
           trace( 101, '\tHeight after adjust: {0}\n'.format( DbU.getValueString(self.maximumPosition - self.minimumPosition) ))
           trace( 101, '\tminimum after adjust: {0}\n'.format( DbU.getValueString(self.minimumPosition) ))
 
@@ -192,7 +200,7 @@ class VerticalRoutingTracks ( CapacitorStack ):
 
         if self.vRTsToEliminate[0][0] == 1 :
             self.vRoutingTrackXCenter.append( OrderedDict() )
-            self.vRoutingTrackXCenter[0][ self.platesDistribution[0][0] ] = unitCapXMin - factor1*vRoutingTrack_spacing - (factor2)*self.vRoutingTrack_width - self.vRoutingTrack_width/2
+            self.vRoutingTrackXCenter[0][ self.platesDistribution[0][0] ] = unitCapXMin - factor1*vRoutingTrack_spacing - (factor2)*self.vRoutingTrack_width - self.vRoutingTrack_width//2
         else :
             self.vRoutingTrackXCenter.append( OrderedDict() )
             self.vRoutingTrackXCenter[0][ self.platesDistribution[0][0] ] = None
@@ -200,7 +208,7 @@ class VerticalRoutingTracks ( CapacitorStack ):
         leftVRTNumber = self.capacitorsNumber if ( self.capacitorsNumber % 2 == 0 ) else self.capacitorsNumber + 1
 
         for k in range( 1, leftVRTNumber ):
-            self.vRoutingTrackXCenter[0][self.platesDistribution[0][k]] = unitCapXMin - (factor1-k)*vRoutingTrack_spacing -(factor2-k)*self.vRoutingTrack_width - self.vRoutingTrack_width/2 if self.vRTsToEliminate[0][k] == 1 else None 
+            self.vRoutingTrackXCenter[0][self.platesDistribution[0][k]] = unitCapXMin - (factor1-k)*vRoutingTrack_spacing -(factor2-k)*self.vRoutingTrack_width - self.vRoutingTrack_width//2 if self.vRTsToEliminate[0][k] == 1 else None
 
         #print('self.vRoutingTrackXCenter',self.vRoutingTrackXCenter)        
         for j in range( 1, self.matrixDim["columns"] + 1 ):
@@ -210,7 +218,7 @@ class VerticalRoutingTracks ( CapacitorStack ):
 
             if self.vRTsToEliminate[j][0] == 1: 
                 self.vRoutingTrackXCenter.append( OrderedDict() ) 
-                self.vRoutingTrackXCenter[j][ self.platesDistribution[j][0] ] = unitCapXMax + vRoutingTrack_spacing + self.vRoutingTrack_width/2  
+                self.vRoutingTrackXCenter[j][ self.platesDistribution[j][0] ] = unitCapXMax + vRoutingTrack_spacing + self.vRoutingTrack_width//2
             else : 
                 self.vRoutingTrackXCenter.append( OrderedDict() ) 
                 self.vRoutingTrackXCenter[j][ self.platesDistribution[j][0] ] = None
@@ -224,7 +232,7 @@ class VerticalRoutingTracks ( CapacitorStack ):
 
             for k in range( 1, rightVRTNumber ):
                 
-                    self.vRoutingTrackXCenter[j][ self.platesDistribution[j][k] ] = unitCapXMax + (k+1)*vRoutingTrack_spacing + (k)*self.vRoutingTrack_width + self.vRoutingTrack_width/2   if self.vRTsToEliminate[j][k] == 1         else None
+                    self.vRoutingTrackXCenter[j][ self.platesDistribution[j][k] ] = unitCapXMax + (k+1)*vRoutingTrack_spacing + (k)*self.vRoutingTrack_width + self.vRoutingTrack_width//2   if self.vRTsToEliminate[j][k] == 1         else None
 
         #print('self.vRoutingTrackXCenter',self.vRoutingTrackXCenter)        
 
